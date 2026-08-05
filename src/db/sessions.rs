@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Error, Result, now_unix};
 
@@ -126,6 +126,19 @@ pub fn add_manual_session(
     Ok(id)
 }
 
+/// The start time of `task_id`'s open session, if it has one. Cheaper than
+/// pulling the whole session list when the UI only needs to know "is this
+/// task currently tracking, and since when".
+pub fn open_session_start(conn: &Connection, task_id: i64) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT start FROM sessions WHERE task_id = ?1 AND end IS NULL",
+        params![task_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 pub fn list_sessions_for_task(conn: &Connection, task_id: i64) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(
         "SELECT id, task_id, start, end, note FROM sessions \
@@ -168,6 +181,19 @@ mod tests {
             stop_tracking(&conn, task_id),
             Err(Error::NotTracking(id)) if id == task_id
         ));
+    }
+
+    #[test]
+    fn open_session_start_reflects_tracking_state() {
+        let conn = open_in_memory().unwrap();
+        let task_id = create_task(&conn, "Task", "day").unwrap();
+        assert_eq!(open_session_start(&conn, task_id).unwrap(), None);
+
+        start_tracking(&conn, task_id).unwrap();
+        assert!(open_session_start(&conn, task_id).unwrap().is_some());
+
+        stop_tracking(&conn, task_id).unwrap();
+        assert_eq!(open_session_start(&conn, task_id).unwrap(), None);
     }
 
     #[test]

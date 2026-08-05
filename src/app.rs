@@ -1,51 +1,181 @@
 // SPDX-License-Identifier: MIT
 
-//! Applet shell (Phase 2, see TASKS.md): a panel icon that opens a popup
-//! backed by the `db` module. No timers, no task management UI yet — this
-//! phase is about proving the popup renders whatever `db::list_tasks`
-//! returns, nothing more.
+//! Applet shell + main panel UX (Phases 2-3, see TASKS.md): a panel icon
+//! that opens a popup listing tasks, each with a live timer while
+//! tracking, a period total, and a start/stop button. A "More" button
+//! opens a second top-level window — its content is a Phase 4 stub for
+//! now.
+
+use std::time::Duration;
 
 use cosmic::iced::platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup};
-use cosmic::iced::{Limits, Subscription, Task, window::Id};
+use cosmic::iced::{Limits, Subscription, Task, window};
 use cosmic::prelude::*;
 use cosmic::widget;
 
 use crate::db;
+
+/// Hardcoded until Phase 6 reads it from the `settings` table.
+const WEEK_START: db::WeekStart = db::WeekStart::Monday;
+
+/// Per-task data cached for rendering — recomputed from `db` on init,
+/// every popup open, and every timer tick while the popup is open.
+struct TaskRow {
+    task: db::Task,
+    /// `Some(start)` if the task has an open (tracking) session.
+    open_since: Option<i64>,
+    /// Total tracked seconds for `task.main_metric`'s period, already
+    /// clipped to "now" — includes live elapsed time if tracking.
+    period_total_secs: i64,
+}
 
 /// The application model stores app-specific state used to describe its
 /// interface and drive its logic.
 pub struct AppModel {
     /// Application state which is managed by the COSMIC runtime.
     core: cosmic::Core,
-    /// The popup id, if the popup is currently open.
-    popup: Option<Id>,
+    /// The panel popup id, if it's currently open.
+    popup: Option<window::Id>,
+    /// The task management window id, if it's currently open.
+    task_manager: Option<window::Id>,
     /// `None` if opening the database failed — the popup falls back to an
     /// error message rather than panicking the whole applet over it.
     db: Option<rusqlite::Connection>,
-    /// Cached from the last `db::list_tasks` call; refreshed whenever the
-    /// popup opens.
-    tasks: Vec<db::Task>,
+    rows: Vec<TaskRow>,
 }
 
 /// Messages emitted by the application and its widgets.
 #[derive(Debug, Clone)]
 pub enum Message {
     TogglePopup,
-    PopupClosed(Id),
+    PopupClosed(window::Id),
+    /// Once-a-second tick while the popup is open, to keep live timers and
+    /// period totals current.
+    Tick,
+    /// Start tracking a task if it isn't already, stop it if it is.
+    ToggleTracking(i64),
+    OpenTaskManager,
+    TaskManagerOpened(window::Id),
+    TaskManagerClosed(window::Id),
 }
 
 impl AppModel {
-    /// Re-reads the task list from the database, if it's open. Logs and
-    /// leaves `self.tasks` untouched on query failure — Phase 7 will wire
-    /// this up to a user-visible toast.
+    /// Re-reads tasks (and each one's tracking state + period total) from
+    /// the database, if it's open. Logs and leaves `self.rows` untouched
+    /// on query failure — Phase 7 will wire this up to a user-visible
+    /// toast.
     fn refresh_tasks(&mut self) {
         let Some(conn) = self.db.as_ref() else {
             return;
         };
-        match db::list_tasks(conn, false) {
-            Ok(tasks) => self.tasks = tasks,
-            Err(err) => eprintln!("cosmic-time-tracker: failed to list tasks: {err}"),
+
+        let tasks = match db::list_tasks(conn, false) {
+            Ok(tasks) => tasks,
+            Err(err) => {
+                eprintln!("cosmic-time-tracker: failed to list tasks: {err}");
+                return;
+            }
+        };
+
+        let mut rows = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            let open_since = db::open_session_start(conn, task.id).unwrap_or_else(|err| {
+                eprintln!(
+                    "cosmic-time-tracker: failed to read tracking state for task {}: {err}",
+                    task.id
+                );
+                None
+            });
+            let period = db::Period::from_metric_str(&task.main_metric);
+            let period_total_secs = db::total_for_task(conn, task.id, period, WEEK_START)
+                .unwrap_or_else(|err| {
+                    eprintln!(
+                        "cosmic-time-tracker: failed to total task {}: {err}",
+                        task.id
+                    );
+                    0
+                });
+            rows.push(TaskRow {
+                task,
+                open_since,
+                period_total_secs,
+            });
         }
+        self.rows = rows;
+    }
+
+    fn view_row(&self, row: &TaskRow) -> Element<'_, Message> {
+        let name = widget::text::body(row.task.name.clone());
+
+        let timer: Element<'_, Message> = match row.open_since {
+            Some(start) => {
+                let elapsed = (db::now_unix() - start).max(0);
+                widget::text::title4(format_hms(elapsed)).into()
+            }
+            None => widget::text::title4("--:--:--").into(),
+        };
+
+        let period = db::Period::from_metric_str(&row.task.main_metric);
+        let total_line = widget::text::caption(format!(
+            "{} {}",
+            format_human(row.period_total_secs),
+            period.label(),
+        ));
+
+        let toggle_label = if row.open_since.is_some() {
+            "Stop"
+        } else {
+            "Start"
+        };
+        let toggle_button =
+            widget::button::text(toggle_label).on_press(Message::ToggleTracking(row.task.id));
+
+        widget::column(vec![
+            name.into(),
+            timer,
+            total_line.into(),
+            toggle_button.into(),
+        ])
+        .spacing(4)
+        .into()
+    }
+
+    fn view_popup(&self) -> Element<'_, Message> {
+        let mut children: Vec<Element<'_, Message>> = Vec::new();
+
+        if self.db.is_none() {
+            children.push(
+                widget::text::body("Couldn't open the task database — see logs").into(),
+            );
+        } else if self.rows.is_empty() {
+            children.push(
+                widget::text::body("No tasks yet — task management coming soon").into(),
+            );
+        } else {
+            for row in &self.rows {
+                children.push(self.view_row(row));
+            }
+        }
+
+        children.push(
+            widget::button::text("More")
+                .on_press(Message::OpenTaskManager)
+                .into(),
+        );
+
+        let content = widget::column(children).padding(12).spacing(12);
+        self.core.applet.popup_container(content).into()
+    }
+
+    fn view_task_manager(&self) -> Element<'_, Message> {
+        let content = widget::column(vec![
+            widget::text::title3("Task management").into(),
+            widget::text::body("Coming in Phase 4 — add, edit, and archive tasks here.").into(),
+        ])
+        .padding(24)
+        .spacing(12);
+
+        widget::container(content).into()
     }
 }
 
@@ -77,16 +207,21 @@ impl cosmic::Application for AppModel {
         let mut app = AppModel {
             core,
             popup: None,
+            task_manager: None,
             db,
-            tasks: Vec::new(),
+            rows: Vec::new(),
         };
         app.refresh_tasks();
 
         (app, Task::none())
     }
 
-    fn on_close_requested(&self, id: Id) -> Option<Message> {
-        Some(Message::PopupClosed(id))
+    fn on_close_requested(&self, id: window::Id) -> Option<Message> {
+        if self.task_manager == Some(id) {
+            Some(Message::TaskManagerClosed(id))
+        } else {
+            Some(Message::PopupClosed(id))
+        }
     }
 
     /// The applet's button in the panel.
@@ -98,34 +233,24 @@ impl cosmic::Application for AppModel {
             .into()
     }
 
-    /// The popup shown when the panel icon is clicked: whatever `db` has
-    /// for tasks right now, or an explanation if there's nothing to show.
-    fn view_window(&self, _id: Id) -> Element<'_, Self::Message> {
-        let mut children: Vec<Element<'_, Self::Message>> = Vec::new();
-
-        if self.db.is_none() {
-            children.push(
-                widget::text::body("Couldn't open the task database — see logs").into(),
-            );
-        } else if self.tasks.is_empty() {
-            children.push(
-                widget::text::body("No tasks yet — task management coming soon").into(),
-            );
+    /// The panel popup for `self.popup`, or the task management window
+    /// for `self.task_manager` — whichever `id` belongs to.
+    fn view_window(&self, id: window::Id) -> Element<'_, Self::Message> {
+        if Some(id) == self.task_manager {
+            self.view_task_manager()
         } else {
-            for task in &self.tasks {
-                children.push(widget::text::body(task.name.clone()).into());
-            }
+            self.view_popup()
         }
-
-        let content = widget::column(children).padding(12).spacing(8);
-
-        self.core.applet.popup_container(content).into()
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
-        // No live updates yet — the per-second tracking timer lands in a
-        // later phase once there's task/session state to drive it.
-        Subscription::none()
+        // Only tick while the popup is open — no point waking up once a
+        // second to redraw a closed panel.
+        if self.popup.is_some() {
+            cosmic::iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+        } else {
+            Subscription::none()
+        }
     }
 
     fn update(&mut self, message: Self::Message) -> Task<cosmic::Action<Self::Message>> {
@@ -136,7 +261,7 @@ impl cosmic::Application for AppModel {
                 } else {
                     self.refresh_tasks();
 
-                    let new_id = Id::unique();
+                    let new_id = window::Id::unique();
                     self.popup.replace(new_id);
                     let mut popup_settings = self.core.applet.get_popup_settings(
                         self.core.main_window_id().unwrap(),
@@ -151,11 +276,49 @@ impl cosmic::Application for AppModel {
                         .min_height(200.0)
                         .max_height(1080.0);
                     get_popup(popup_settings)
-                }
+                };
             }
             Message::PopupClosed(id) => {
                 if self.popup.as_ref() == Some(&id) {
                     self.popup = None;
+                }
+            }
+            Message::Tick => {
+                self.refresh_tasks();
+            }
+            Message::ToggleTracking(task_id) => {
+                if let Some(conn) = self.db.as_ref() {
+                    let currently_tracking = self
+                        .rows
+                        .iter()
+                        .find(|r| r.task.id == task_id)
+                        .is_some_and(|r| r.open_since.is_some());
+                    let result = if currently_tracking {
+                        db::stop_tracking(conn, task_id)
+                    } else {
+                        db::start_tracking(conn, task_id).map(|_session_id| ())
+                    };
+                    if let Err(err) = result {
+                        eprintln!(
+                            "cosmic-time-tracker: failed to toggle tracking for task {task_id}: {err}"
+                        );
+                    }
+                }
+                self.refresh_tasks();
+            }
+            Message::OpenTaskManager => {
+                if self.task_manager.is_none() {
+                    let (id, spawn) = window::open(window::Settings::default());
+                    self.task_manager = Some(id);
+                    return spawn.map(|id| cosmic::Action::App(Message::TaskManagerOpened(id)));
+                }
+            }
+            Message::TaskManagerOpened(id) => {
+                self.task_manager = Some(id);
+            }
+            Message::TaskManagerClosed(id) => {
+                if self.task_manager == Some(id) {
+                    self.task_manager = None;
                 }
             }
         }
@@ -164,5 +327,52 @@ impl cosmic::Application for AppModel {
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {
         Some(cosmic::applet::style())
+    }
+}
+
+/// `HH:MM:SS`, for the big live timer.
+fn format_hms(total_secs: i64) -> String {
+    let total_secs = total_secs.max(0);
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// A short human-readable duration ("2h 15m", "9m", "45s"), for the
+/// period-total line.
+fn format_human(total_secs: i64) -> String {
+    let total_secs = total_secs.max(0);
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    if h > 0 {
+        format!("{h}h {m}m")
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        format!("{total_secs}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_hms_pads_to_two_digits() {
+        assert_eq!(format_hms(0), "00:00:00");
+        assert_eq!(format_hms(5), "00:00:05");
+        assert_eq!(format_hms(65), "00:01:05");
+        assert_eq!(format_hms(3661), "01:01:01");
+        assert_eq!(format_hms(360_000), "100:00:00");
+    }
+
+    #[test]
+    fn format_human_picks_coarsest_useful_unit() {
+        assert_eq!(format_human(0), "0s");
+        assert_eq!(format_human(45), "45s");
+        assert_eq!(format_human(90), "1m");
+        assert_eq!(format_human(3600), "1h 0m");
+        assert_eq!(format_human(8100), "2h 15m");
     }
 }

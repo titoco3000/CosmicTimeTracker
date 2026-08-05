@@ -6,35 +6,47 @@ decisions change instead of re-deriving them from chat history.
 
 ## Picking back up — as of 2026-08-05
 
-Phase 0 and Phase 1 are code-complete and committed (see git log). Phase 2
-(applet shell) is code-complete, not yet committed:
+Phases 0-1 are committed (see git log). Phase 2 is committed (`10b1a68`).
+Phase 3 (main panel UX) is code-complete, not yet committed:
 
-- `app.rs` now owns an `Option<rusqlite::Connection>` (opened via
-  `db::open()` in `init`, `None` + stderr log on failure rather than
-  panicking the applet) and a cached `Vec<db::Task>`, refreshed via
-  `refresh_tasks()` on init and every popup open.
-- `view_window` renders one line of `widget::text::body` per task, or a
-  "no tasks yet" / "couldn't open the database" fallback line.
-- Verified automatically: `cargo build`/`cargo test` clean, and
-  `timeout 4 ./target/release/cosmic-time-tracker` runs the full init path
-  (DB open + migration + list_tasks) for 4s with no panic/stderr output.
-- **Not yet verified visually**: the live panel instance is still running
-  the pre-Phase-2 binary in memory. Binary/desktop-file/icon were
-  reinstalled to `~/.local/bin` etc. (see README step 1-3), but
-  `cosmic-panel` won't pick up the new binary until the panel (or the
-  session) restarts — deliberately left as a manual step since restarting
-  `cosmic-panel` affects the live desktop. After restarting it, click the
-  panel icon and confirm the popup shows "No tasks yet — task management
-  coming soon" (there's no way yet to create a task, so an empty list is
-  expected and correct).
+- `app.rs`'s `TaskRow` (per-task: the `db::Task`, `open_since: Option<i64>`
+  from `db::open_session_start`, and `period_total_secs` from
+  `db::total_for_task` using `db::Period::from_metric_str(&task.main_metric)`)
+  is recomputed by `refresh_tasks()` on init, every popup open, and every
+  `Message::Tick`.
+- Subscription: `cosmic::iced::time::every(1s)` → `Message::Tick`, but only
+  while `self.popup.is_some()` — no background tick while the panel's
+  closed.
+- Each row renders name / big `HH:MM:SS` live timer (or `--:--:--` when
+  not tracking) / small "Nh Nm this <period>" line / a Start-or-Stop
+  button wired to `Message::ToggleTracking(task_id)` →
+  `db::start_tracking`/`db::stop_tracking`.
+- "More" button → `Message::OpenTaskManager` → `iced::window::open(..)`,
+  a real second top-level window (not a layer-shell popup), dispatched in
+  `view_window` by comparing the `window::Id` against `self.task_manager`.
+  Its content is a placeholder ("Coming in Phase 4") — Phase 4 fills in
+  the actual add/edit/archive UI.
+- Verified automatically: `cargo build`/`cargo build --release`/
+  `cargo test` all clean (20 unit tests, including new ones for
+  `format_hms`/`format_human` and `db::open_session_start`), and
+  `timeout 5 ./target/release/cosmic-time-tracker` runs standalone for 5s
+  with no panic/stderr output.
+- **Not yet verified visually** (same reason as Phase 2 — restarting
+  `cosmic-panel` touches the live desktop, left as a manual step):
+  binary reinstalled to `~/.local/bin/cosmic-time-tracker`. After
+  restarting the panel (or logging out/in), click the icon and confirm
+  the empty-state text still shows (still no task-creation UI — that's
+  Phase 4), then click "More" and confirm a second window opens showing
+  "Task management — Coming in Phase 4".
 
 Loose end, not urgent: `sudo dnf install wayland-devel libxkbcommon-devel
 mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so future
 builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo workaround.
 
-Next: **Phase 3 — Main panel UX**. This is also where `create_task` first
-gets a caller, so the "no tasks yet" empty state above becomes testable
-end-to-end.
+Next: **Phase 4 — Task management window**. This is where `create_task`,
+`edit_task`, and `archive_task` first get callers, so the "no tasks yet"
+empty state finally becomes testable end-to-end (add a task, watch it
+appear in the popup with a working Start/Stop button).
 
 ## Finalized design decisions
 
@@ -169,9 +181,12 @@ WHERE task_id = ?1 AND id != ?2
       (`src/app.rs`)
 
 ### Phase 3 — Main panel UX
-- [ ] Task row: name, big live timer (subscription-driven, 1s tick) when
+- [x] Task row: name, big live timer (subscription-driven, 1s tick) when
       tracking, small "N this <mainMetric>" total, play/pause button
-- [ ] "More" button → opens task management window
+      (`src/app.rs` — `TaskRow`, `view_row`, `Message::Tick`/
+      `ToggleTracking`)
+- [x] "More" button → opens task management window (real top-level
+      `iced::window::open`, not a popup; content is a Phase 4 placeholder)
 
 ### Phase 4 — Task management window
 - [ ] Add / remove / edit tasks (name, main_metric)

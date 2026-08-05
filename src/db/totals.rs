@@ -14,6 +14,33 @@ pub enum Period {
     AllTime,
 }
 
+impl Period {
+    /// Parses a `tasks.main_metric` column value. The column isn't a SQL
+    /// `CHECK`-constrained enum, so an unrecognized value falls back to
+    /// `Day` rather than erroring — better a wrong-looking total than a
+    /// crashed popup.
+    pub fn from_metric_str(s: &str) -> Period {
+        match s {
+            "week" => Period::Week,
+            "month" => Period::Month,
+            "year" => Period::Year,
+            "all_time" => Period::AllTime,
+            _ => Period::Day,
+        }
+    }
+
+    /// Human-readable label for the "N this <period>" row text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Period::Day => "today",
+            Period::Week => "this week",
+            Period::Month => "this month",
+            Period::Year => "this year",
+            Period::AllTime => "all time",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeekStart {
     Monday,
@@ -204,6 +231,17 @@ mod tests {
         add_manual_session(&mut conn, task_id, 10_000, Some(13_600), None).unwrap();
         let total = total_for_task(&conn, task_id, Period::AllTime, WeekStart::Monday).unwrap();
         assert_eq!(total, 7200);
+    }
+
+    #[test]
+    fn period_from_metric_str_round_trips_known_values() {
+        assert_eq!(Period::from_metric_str("day"), Period::Day);
+        assert_eq!(Period::from_metric_str("week"), Period::Week);
+        assert_eq!(Period::from_metric_str("month"), Period::Month);
+        assert_eq!(Period::from_metric_str("year"), Period::Year);
+        assert_eq!(Period::from_metric_str("all_time"), Period::AllTime);
+        // Unrecognized values fall back to Day rather than panicking.
+        assert_eq!(Period::from_metric_str("bogus"), Period::Day);
     }
 
     #[test]
