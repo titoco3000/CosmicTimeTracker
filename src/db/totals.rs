@@ -15,6 +15,15 @@ pub enum Period {
 }
 
 impl Period {
+    /// Every variant, in the order the task-manager UI presents them.
+    pub const ALL: [Period; 5] = [
+        Period::Day,
+        Period::Week,
+        Period::Month,
+        Period::Year,
+        Period::AllTime,
+    ];
+
     /// Parses a `tasks.main_metric` column value. The column isn't a SQL
     /// `CHECK`-constrained enum, so an unrecognized value falls back to
     /// `Day` rather than erroring — better a wrong-looking total than a
@@ -29,6 +38,18 @@ impl Period {
         }
     }
 
+    /// The canonical `tasks.main_metric` column value — the inverse of
+    /// `from_metric_str`.
+    pub fn to_metric_str(self) -> &'static str {
+        match self {
+            Period::Day => "day",
+            Period::Week => "week",
+            Period::Month => "month",
+            Period::Year => "year",
+            Period::AllTime => "all_time",
+        }
+    }
+
     /// Human-readable label for the "N this <period>" row text.
     pub fn label(self) -> &'static str {
         match self {
@@ -37,6 +58,17 @@ impl Period {
             Period::Month => "this month",
             Period::Year => "this year",
             Period::AllTime => "all time",
+        }
+    }
+
+    /// Short label for the period-picker buttons in the task-manager UI.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Period::Day => "Day",
+            Period::Week => "Week",
+            Period::Month => "Month",
+            Period::Year => "Year",
+            Period::AllTime => "All time",
         }
     }
 }
@@ -242,6 +274,13 @@ mod tests {
         assert_eq!(Period::from_metric_str("all_time"), Period::AllTime);
         // Unrecognized values fall back to Day rather than panicking.
         assert_eq!(Period::from_metric_str("bogus"), Period::Day);
+    }
+
+    #[test]
+    fn to_metric_str_round_trips_through_from_metric_str() {
+        for period in Period::ALL {
+            assert_eq!(Period::from_metric_str(period.to_metric_str()), period);
+        }
     }
 
     #[test]

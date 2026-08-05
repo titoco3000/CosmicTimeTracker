@@ -6,9 +6,14 @@ decisions change instead of re-deriving them from chat history.
 
 ## Picking back up — as of 2026-08-05
 
-Phases 0-1 are committed (see git log). Phase 2 is committed (`10b1a68`).
-Phase 3 (main panel UX) went through a real-panel regression and a fix —
-see "Known bug, fixed" below — and is code-complete, not yet committed.
+Phases 0-2 are committed (see git log). Phase 3 (main panel UX) went
+through a real-panel regression and a fix — see "Known bug, fixed" below
+— and both the base Phase 3 work and the fix are **committed and
+user-confirmed working live** (task list renders; "More"/"Back" switch
+the popup's view in place, no second window). Phase 4 (task-management
+view: add/edit/archive tasks, totals across all periods) is code-complete
+on top of that, not yet committed or live-verified — see "Phase 4 state"
+below.
 
 ### Known bug, fixed: don't open a second top-level window from the applet
 
@@ -59,26 +64,61 @@ without a click. Doesn't affect normal (panel-embedded) operation.
   `db::start_tracking`/`db::stop_tracking`.
 - "More" / "Back" switch `popup_view` between the task list and a
   placeholder task-management view ("Coming in Phase 4") — see above.
-- Verified automatically: `cargo build`/`cargo build --release`/
-  `cargo test` all clean (20 unit tests), and
-  `timeout 4 ./target/release/cosmic-time-tracker` runs standalone with
-  no panic/stderr output.
-- **Popup content itself is user-confirmed working** (task list rendered
-  correctly in the live panel). The "More" fix above is reinstalled to
-  `~/.local/bin/cosmic-time-tracker` but **not yet re-verified live** —
-  next time you're in the panel, click "More" and confirm it switches to
-  the placeholder task-management view in the *same* popup (no second
-  window), and "Back" returns to the task list.
+- Verified automatically, then **confirmed working live** by the user
+  (task list + "More"/"Back" in-popup switch, no second window).
+
+### Phase 4 state
+
+Built on top of the fixed `PopupView::TaskManager` view:
+
+- `ManagerRow` (in `app.rs`): a task plus its totals across *all five*
+  `db::Period::ALL`, not just its own `main_metric` — per the phase spec
+  ("view totals per task across all periods"). Computed by
+  `refresh_manager_tasks()`, called on `OpenTaskManager` and after every
+  add/edit/archive/unarchive.
+- Add-task form: `widget::text_input` for the name (`Message::
+  NewTaskNameChanged`, submit-on-Enter via `.on_submit`) + a
+  `period_selector` (a row of small buttons, one per period, selected one
+  bracketed — deliberately *not* `widget::dropdown`; the applet examples
+  route dropdowns through `popup_dropdown`/`cosmic::surface::Action` for
+  extra popup-in-popup plumbing this project doesn't have yet, and after
+  the window::open scare above there was no appetite to gamble on another
+  under-verified applet-specific widget path this session) + an "Add
+  task" button → `Message::AddTask`, which trims and no-ops on a blank
+  name.
+- Each task row: name (annotated "(archived)" if archived) / all-periods
+  totals line / Edit + Archive-or-Unarchive buttons. `Message::
+  StartEditTask` swaps that row for an inline edit form (same text input
+  + period selector, plus Save/Cancel); `SaveEdit` no-ops on a blank name
+  (edits aren't a delete-by-accident path) but always clears the draft;
+  `CancelEdit` discards changes.
+- `archive_task`/`create_task`/`edit_task` all got their first callers
+  here — the "no tasks yet" tracker-view empty state is now genuinely
+  reachable end-to-end (add a task in the manager, it shows up with a
+  working Start/Stop button in the task list).
+- New tests: an `app::tests::test_app()` helper builds an `AppModel`
+  directly (bypassing `cosmic::Application::init`, which needs a real
+  applet runtime) with `cosmic::Core::default()` and an in-memory DB, then
+  drives `update()` with real messages — add → edit → archive →
+  unarchive round-trip, blank-name no-ops (add and edit), cancel-discards,
+  and `OpenTaskManager` resetting draft state. 26 unit tests total, all
+  passing; `cargo build`/`--release`/`test` clean;
+  `timeout 4 ./target/release/cosmic-time-tracker` runs standalone with no
+  panic/stderr output. Reinstalled to `~/.local/bin/cosmic-time-tracker`.
+- **Not yet verified live.** Given the Phase 3 "More" scare, treat this
+  one for real before trusting it: open the panel, click More, add a
+  task, confirm it appears both in the manager list (with all-period
+  totals) and back in the task list after Back, edit it, archive it
+  (confirm it disappears from the task list but stays in the manager
+  list marked "(archived)"), unarchive it.
 
 Loose end, not urgent: `sudo dnf install wayland-devel libxkbcommon-devel
 mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so future
 builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo workaround.
 
-Next: **Phase 4 — Task management window** (in-popup, not a separate
-window — see above). This is where `create_task`, `edit_task`, and
-`archive_task` first get callers, so the "no tasks yet" empty state
-finally becomes testable end-to-end (add a task, watch it appear in the
-popup with a working Start/Stop button).
+Next: **Phase 5 — Session log / manual editing**. This is where
+`edit_session`/`delete_session`/`add_manual_session`/
+`list_sessions_for_task` first get callers.
 
 ## Finalized design decisions
 
@@ -224,8 +264,13 @@ WHERE task_id = ?1 AND id != ?2
       unresponsive, no error). See "Known bug, fixed" above.
 
 ### Phase 4 — Task management view
-- [ ] Add / remove / edit tasks (name, main_metric)
-- [ ] View totals per task across all periods
+- [x] Add / remove(archive) / edit tasks (name, main_metric) — "remove" is
+      archive/unarchive, not delete; there's no task-delete anywhere in
+      the plan, archiving is the only removal path (`src/app.rs` —
+      `AddTask`/`StartEditTask`/`SaveEdit`/`CancelEdit`/`ArchiveTask`/
+      `UnarchiveTask`)
+- [x] View totals per task across all periods (`ManagerRow.totals`, all
+      of `db::Period::ALL`)
 
 ### Phase 5 — Session log / manual editing
 - [ ] List sessions for a task, filterable by date range

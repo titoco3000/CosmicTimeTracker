@@ -45,6 +45,22 @@ enum PopupView {
     TaskManager,
 }
 
+/// A task as shown in the task-manager view: its totals across *every*
+/// period (not just its own `main_metric`), per TASKS.md's Phase 4 spec.
+struct ManagerRow {
+    task: db::Task,
+    /// `(period, total_secs)` for each of `db::Period::ALL`, in order.
+    totals: Vec<(db::Period, i64)>,
+}
+
+/// Draft state for the task currently being edited in the task-manager
+/// view (name + period, editable before `SaveEdit` commits them).
+struct EditingTask {
+    task_id: i64,
+    name: String,
+    period: db::Period,
+}
+
 /// The application model stores app-specific state used to describe its
 /// interface and drive its logic.
 pub struct AppModel {
@@ -56,7 +72,15 @@ pub struct AppModel {
     /// `None` if opening the database failed — the popup falls back to an
     /// error message rather than panicking the whole applet over it.
     db: Option<rusqlite::Connection>,
+    /// Tracker view: non-archived tasks only.
     rows: Vec<TaskRow>,
+    /// Task-manager view: every task, archived included.
+    manager_rows: Vec<ManagerRow>,
+    /// Draft fields for the "add a task" form.
+    new_task_name: String,
+    new_task_period: db::Period,
+    /// `Some` while a manager row is in edit mode.
+    editing: Option<EditingTask>,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -73,6 +97,16 @@ pub enum Message {
     OpenTaskManager,
     /// Switch the popup back to the task list.
     BackToTasks,
+    NewTaskNameChanged(String),
+    NewTaskPeriodSelected(db::Period),
+    AddTask,
+    StartEditTask(i64),
+    EditNameChanged(String),
+    EditPeriodSelected(db::Period),
+    SaveEdit,
+    CancelEdit,
+    ArchiveTask(i64),
+    UnarchiveTask(i64),
 }
 
 impl AppModel {
@@ -118,6 +152,42 @@ impl AppModel {
             });
         }
         self.rows = rows;
+    }
+
+    /// Re-reads every task (archived included) plus its totals across all
+    /// five periods, for the task-manager view. Same failure handling as
+    /// `refresh_tasks`.
+    fn refresh_manager_tasks(&mut self) {
+        let Some(conn) = self.db.as_ref() else {
+            return;
+        };
+
+        let tasks = match db::list_tasks(conn, true) {
+            Ok(tasks) => tasks,
+            Err(err) => {
+                eprintln!("cosmic-time-tracker: failed to list tasks (manager): {err}");
+                return;
+            }
+        };
+
+        let mut rows = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            let mut totals = Vec::with_capacity(db::Period::ALL.len());
+            for period in db::Period::ALL {
+                let total = db::total_for_task(conn, task.id, period, WEEK_START).unwrap_or_else(
+                    |err| {
+                        eprintln!(
+                            "cosmic-time-tracker: failed to total task {} for {period:?}: {err}",
+                            task.id
+                        );
+                        0
+                    },
+                );
+                totals.push((period, total));
+            }
+            rows.push(ManagerRow { task, totals });
+        }
+        self.manager_rows = rows;
     }
 
     fn view_row(&self, row: &TaskRow) -> Element<'_, Message> {
@@ -183,17 +253,127 @@ impl AppModel {
     }
 
     fn view_task_manager(&self) -> Element<'_, Message> {
-        widget::column(vec![
-            widget::text::title4("Task management").into(),
-            widget::text::body("Coming in Phase 4 — add, edit, and archive tasks here.").into(),
+        let mut children: Vec<Element<'_, Message>> = Vec::new();
+
+        children.push(widget::text::title4("Task management").into());
+
+        children.push(
+            widget::text_input("Task name", self.new_task_name.clone())
+                .on_input(Message::NewTaskNameChanged)
+                .on_submit(|_| Message::AddTask)
+                .into(),
+        );
+        children.push(period_selector(
+            self.new_task_period,
+            Message::NewTaskPeriodSelected,
+        ));
+        children.push(
+            widget::button::text("Add task")
+                .on_press(Message::AddTask)
+                .into(),
+        );
+
+        children.push(widget::text::caption("Tasks").into());
+        if self.manager_rows.is_empty() {
+            children.push(widget::text::body("No tasks yet — add one above").into());
+        } else {
+            for row in &self.manager_rows {
+                children.push(self.view_manager_row(row));
+            }
+        }
+
+        children.push(
             widget::button::text("Back")
                 .on_press(Message::BackToTasks)
                 .into(),
+        );
+
+        widget::column(children).padding(12).spacing(12).into()
+    }
+
+    fn view_manager_row(&self, row: &ManagerRow) -> Element<'_, Message> {
+        if let Some(editing) = &self.editing {
+            if editing.task_id == row.task.id {
+                return widget::column(vec![
+                    widget::text_input("Task name", editing.name.clone())
+                        .on_input(Message::EditNameChanged)
+                        .on_submit(|_| Message::SaveEdit)
+                        .into(),
+                    period_selector(editing.period, Message::EditPeriodSelected),
+                    widget::row(vec![
+                        widget::button::text("Save").on_press(Message::SaveEdit).into(),
+                        widget::button::text("Cancel")
+                            .on_press(Message::CancelEdit)
+                            .into(),
+                    ])
+                    .spacing(8)
+                    .into(),
+                ])
+                .spacing(4)
+                .into();
+            }
+        }
+
+        let title = if row.task.archived {
+            format!("{} (archived)", row.task.name)
+        } else {
+            row.task.name.clone()
+        };
+
+        let totals_line = widget::text::caption(
+            row.totals
+                .iter()
+                .map(|(period, secs)| format!("{}: {}", period.short_label(), format_human(*secs)))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        );
+
+        let (archive_label, archive_message) = if row.task.archived {
+            ("Unarchive", Message::UnarchiveTask(row.task.id))
+        } else {
+            ("Archive", Message::ArchiveTask(row.task.id))
+        };
+
+        widget::column(vec![
+            widget::text::body(title).into(),
+            totals_line.into(),
+            widget::row(vec![
+                widget::button::text("Edit")
+                    .on_press(Message::StartEditTask(row.task.id))
+                    .into(),
+                widget::button::text(archive_label)
+                    .on_press(archive_message)
+                    .into(),
+            ])
+            .spacing(8)
+            .into(),
         ])
-        .padding(12)
-        .spacing(12)
+        .spacing(4)
         .into()
     }
+}
+
+/// A row of small buttons, one per `db::Period`, for picking a task's
+/// `main_metric`. The selected period's label is bracketed.
+fn period_selector(
+    selected: db::Period,
+    on_select: impl Fn(db::Period) -> Message + Copy + 'static,
+) -> Element<'static, Message> {
+    let buttons = db::Period::ALL
+        .into_iter()
+        .map(|period| {
+            let label = if period == selected {
+                format!("[{}]", period.short_label())
+            } else {
+                period.short_label().to_string()
+            };
+            widget::button::text(label)
+                .on_press(on_select(period))
+                .into()
+        })
+        .collect::<Vec<Element<'static, Message>>>();
+
+    widget::row(buttons).spacing(4).into()
 }
 
 impl cosmic::Application for AppModel {
@@ -227,6 +407,10 @@ impl cosmic::Application for AppModel {
             popup_view: PopupView::default(),
             db,
             rows: Vec::new(),
+            manager_rows: Vec::new(),
+            new_task_name: String::new(),
+            new_task_period: db::Period::Day,
+            editing: None,
         };
         app.refresh_tasks();
 
@@ -332,9 +516,102 @@ impl cosmic::Application for AppModel {
             }
             Message::OpenTaskManager => {
                 self.popup_view = PopupView::TaskManager;
+                self.new_task_name.clear();
+                self.new_task_period = db::Period::Day;
+                self.editing = None;
+                self.refresh_manager_tasks();
             }
             Message::BackToTasks => {
                 self.popup_view = PopupView::Tasks;
+                self.editing = None;
+                self.refresh_tasks();
+            }
+            Message::NewTaskNameChanged(name) => {
+                self.new_task_name = name;
+            }
+            Message::NewTaskPeriodSelected(period) => {
+                self.new_task_period = period;
+            }
+            Message::AddTask => {
+                let name = self.new_task_name.trim().to_string();
+                if !name.is_empty() {
+                    if let Some(conn) = self.db.as_ref() {
+                        match db::create_task(conn, &name, self.new_task_period.to_metric_str()) {
+                            Ok(_) => {
+                                self.new_task_name.clear();
+                                self.new_task_period = db::Period::Day;
+                            }
+                            Err(err) => {
+                                eprintln!("cosmic-time-tracker: failed to create task: {err}");
+                            }
+                        }
+                    }
+                }
+                self.refresh_manager_tasks();
+                self.refresh_tasks();
+            }
+            Message::StartEditTask(task_id) => {
+                if let Some(row) = self.manager_rows.iter().find(|r| r.task.id == task_id) {
+                    self.editing = Some(EditingTask {
+                        task_id,
+                        name: row.task.name.clone(),
+                        period: db::Period::from_metric_str(&row.task.main_metric),
+                    });
+                }
+            }
+            Message::EditNameChanged(name) => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.name = name;
+                }
+            }
+            Message::EditPeriodSelected(period) => {
+                if let Some(editing) = self.editing.as_mut() {
+                    editing.period = period;
+                }
+            }
+            Message::SaveEdit => {
+                if let Some(editing) = self.editing.take() {
+                    let name = editing.name.trim().to_string();
+                    if !name.is_empty() {
+                        if let Some(conn) = self.db.as_ref() {
+                            if let Err(err) = db::edit_task(
+                                conn,
+                                editing.task_id,
+                                &name,
+                                editing.period.to_metric_str(),
+                            ) {
+                                eprintln!(
+                                    "cosmic-time-tracker: failed to edit task {}: {err}",
+                                    editing.task_id
+                                );
+                            }
+                        }
+                    }
+                }
+                self.refresh_manager_tasks();
+                self.refresh_tasks();
+            }
+            Message::CancelEdit => {
+                self.editing = None;
+            }
+            Message::ArchiveTask(task_id) => {
+                if let Some(conn) = self.db.as_ref() {
+                    if let Err(err) = db::archive_task(conn, task_id, true) {
+                        eprintln!("cosmic-time-tracker: failed to archive task {task_id}: {err}");
+                    }
+                }
+                self.refresh_manager_tasks();
+                self.refresh_tasks();
+            }
+            Message::UnarchiveTask(task_id) => {
+                if let Some(conn) = self.db.as_ref() {
+                    if let Err(err) = db::archive_task(conn, task_id, false) {
+                        eprintln!(
+                            "cosmic-time-tracker: failed to unarchive task {task_id}: {err}"
+                        );
+                    }
+                }
+                self.refresh_manager_tasks();
                 self.refresh_tasks();
             }
         }
@@ -373,6 +650,122 @@ fn format_human(total_secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cosmic::Application;
+
+    /// An `AppModel` for testing `update()`'s message handlers directly,
+    /// bypassing `cosmic::Application::init` (which needs a real applet
+    /// runtime). Backed by an in-memory DB. Only safe to use with messages
+    /// that don't touch `self.core` — i.e. everything except `TogglePopup`
+    /// and the view methods, which need a real popup surface.
+    fn test_app() -> AppModel {
+        AppModel {
+            core: cosmic::Core::default(),
+            popup: None,
+            popup_view: PopupView::Tasks,
+            db: Some(crate::db::open_in_memory().unwrap()),
+            rows: Vec::new(),
+            manager_rows: Vec::new(),
+            new_task_name: String::new(),
+            new_task_period: db::Period::Day,
+            editing: None,
+        }
+    }
+
+    #[test]
+    fn add_edit_archive_unarchive_round_trip() {
+        let mut app = test_app();
+
+        app.new_task_name = "Deep work".to_string();
+        app.new_task_period = db::Period::Week;
+        let _ = app.update(Message::AddTask);
+
+        assert_eq!(app.manager_rows.len(), 1);
+        assert_eq!(app.manager_rows[0].task.name, "Deep work");
+        assert_eq!(app.manager_rows[0].task.main_metric, "week");
+        assert_eq!(app.manager_rows[0].totals.len(), db::Period::ALL.len());
+        assert_eq!(app.rows.len(), 1, "a new task shows in the tracker view");
+        // The draft form clears after a successful add.
+        assert!(app.new_task_name.is_empty());
+
+        let task_id = app.manager_rows[0].task.id;
+
+        let _ = app.update(Message::StartEditTask(task_id));
+        assert!(app.editing.is_some());
+        let _ = app.update(Message::EditNameChanged("Deep work (renamed)".into()));
+        let _ = app.update(Message::EditPeriodSelected(db::Period::Month));
+        let _ = app.update(Message::SaveEdit);
+
+        assert!(app.editing.is_none(), "SaveEdit clears the draft");
+        assert_eq!(app.manager_rows[0].task.name, "Deep work (renamed)");
+        assert_eq!(app.manager_rows[0].task.main_metric, "month");
+
+        let _ = app.update(Message::ArchiveTask(task_id));
+        assert!(app.manager_rows[0].task.archived);
+        assert!(
+            app.rows.is_empty(),
+            "archived tasks drop out of the tracker view"
+        );
+
+        let _ = app.update(Message::UnarchiveTask(task_id));
+        assert!(!app.manager_rows[0].task.archived);
+        assert_eq!(app.rows.len(), 1);
+    }
+
+    #[test]
+    fn add_task_ignores_blank_name() {
+        let mut app = test_app();
+        app.new_task_name = "   ".to_string();
+        let _ = app.update(Message::AddTask);
+        assert!(app.manager_rows.is_empty());
+    }
+
+    #[test]
+    fn edit_ignores_blank_name_but_still_clears_draft() {
+        let mut app = test_app();
+        app.new_task_name = "Task".to_string();
+        let _ = app.update(Message::AddTask);
+        let task_id = app.manager_rows[0].task.id;
+
+        let _ = app.update(Message::StartEditTask(task_id));
+        let _ = app.update(Message::EditNameChanged("   ".into()));
+        let _ = app.update(Message::SaveEdit);
+
+        assert!(app.editing.is_none());
+        // Unchanged — a blank edit is a no-op, not a delete.
+        assert_eq!(app.manager_rows[0].task.name, "Task");
+    }
+
+    #[test]
+    fn cancel_edit_discards_draft_changes() {
+        let mut app = test_app();
+        app.new_task_name = "Task".to_string();
+        let _ = app.update(Message::AddTask);
+        let task_id = app.manager_rows[0].task.id;
+
+        let _ = app.update(Message::StartEditTask(task_id));
+        let _ = app.update(Message::EditNameChanged("Renamed".into()));
+        let _ = app.update(Message::CancelEdit);
+
+        assert!(app.editing.is_none());
+        assert_eq!(app.manager_rows[0].task.name, "Task");
+    }
+
+    #[test]
+    fn open_task_manager_resets_draft_state() {
+        let mut app = test_app();
+        app.new_task_name = "leftover draft".to_string();
+        app.editing = Some(EditingTask {
+            task_id: 1,
+            name: "stale".to_string(),
+            period: db::Period::Year,
+        });
+
+        let _ = app.update(Message::OpenTaskManager);
+
+        assert_eq!(app.popup_view, PopupView::TaskManager);
+        assert!(app.new_task_name.is_empty());
+        assert!(app.editing.is_none());
+    }
 
     #[test]
     fn format_hms_pads_to_two_digits() {
