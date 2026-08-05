@@ -4,6 +4,27 @@ Working plan for `cosmic-time-tracker`, a COSMIC panel applet. See `idea.md` for
 the original concept. This file is the up-to-date reference — update it as
 decisions change instead of re-deriving them from chat history.
 
+## Picking back up — as of 2026-08-05
+
+Phase 0 is code-complete and committed (`cb6f95a`). Applet builds, installs,
+and runs standalone without crashing. Two loose ends before Phase 1:
+
+- [ ] **Manual, GUI-only step**: add the applet to the live panel via
+      COSMIC Settings → Panel → Configure panel applets → "Cosmic Time
+      Tracker". Installed at `~/.local/bin/cosmic-time-tracker` +
+      `~/.local/share/applications/com.20dash.CosmicAppletTimeTracker.desktop`.
+      Not yet visually confirmed rendering *inside* the panel itself (only
+      confirmed it runs standalone without crashing) — check this first.
+- [ ] Optional cleanup: `sudo dnf install wayland-devel libxkbcommon-devel
+      mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so
+      future builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo
+      workaround. Not urgent — current setup already builds fine.
+
+Then start **Phase 1 — Data layer** (SQLite `db` module): schema/migration,
+`start_tracking`/`stop_tracking`, overlap-check-in-transaction for manual
+edits, and the period-boundary totals query. Schema is already fully
+specified below — no design work left, just implementation.
+
 ## Finalized design decisions
 
 - **Storage**: single SQLite DB (`rusqlite`, bundled feature — no system
