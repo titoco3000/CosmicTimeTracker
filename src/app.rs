@@ -293,13 +293,12 @@ impl AppModel {
             period.label(),
         ));
 
-        let toggle_label = if row.open_since.is_some() {
-            "Stop"
+        let toggle_button = if row.open_since.is_some() {
+            widget::button::destructive("Stop")
         } else {
-            "Start"
-        };
-        let toggle_button =
-            widget::button::text(toggle_label).on_press(Message::ToggleTracking(row.task.id));
+            widget::button::suggested("Start")
+        }
+        .on_press(Message::ToggleTracking(row.task.id));
 
         widget::column(vec![
             name.into(),
@@ -323,13 +322,17 @@ impl AppModel {
                 widget::text::body("No tasks yet — task management coming soon").into(),
             );
         } else {
-            for row in &self.rows {
+            for (i, row) in self.rows.iter().enumerate() {
+                if i > 0 {
+                    children.push(widget::divider::horizontal::default().into());
+                }
                 children.push(self.view_row(row));
             }
         }
 
+        children.push(widget::divider::horizontal::default().into());
         children.push(
-            widget::button::text("More")
+            widget::button::standard("More")
                 .on_press(Message::OpenTaskManager)
                 .into(),
         );
@@ -353,22 +356,27 @@ impl AppModel {
             Message::NewTaskPeriodSelected,
         ));
         children.push(
-            widget::button::text("Add task")
+            widget::button::suggested("Add task")
                 .on_press(Message::AddTask)
                 .into(),
         );
 
+        children.push(widget::divider::horizontal::default().into());
         children.push(widget::text::caption("Tasks").into());
         if self.manager_rows.is_empty() {
             children.push(widget::text::body("No tasks yet — add one above").into());
         } else {
-            for row in &self.manager_rows {
+            for (i, row) in self.manager_rows.iter().enumerate() {
+                if i > 0 {
+                    children.push(widget::divider::horizontal::default().into());
+                }
                 children.push(self.view_manager_row(row));
             }
         }
 
+        children.push(widget::divider::horizontal::default().into());
         children.push(
-            widget::button::text("Back")
+            widget::button::standard("Back")
                 .on_press(Message::BackToTasks)
                 .into(),
         );
@@ -386,8 +394,10 @@ impl AppModel {
                         .into(),
                     period_selector(editing.period, Message::EditPeriodSelected),
                     widget::row(vec![
-                        widget::button::text("Save").on_press(Message::SaveEdit).into(),
-                        widget::button::text("Cancel")
+                        widget::button::suggested("Save")
+                            .on_press(Message::SaveEdit)
+                            .into(),
+                        widget::button::standard("Cancel")
                             .on_press(Message::CancelEdit)
                             .into(),
                     ])
@@ -413,23 +423,21 @@ impl AppModel {
                 .join(" · "),
         );
 
-        let (archive_label, archive_message) = if row.task.archived {
-            ("Unarchive", Message::UnarchiveTask(row.task.id))
+        let archive_button = if row.task.archived {
+            widget::button::standard("Unarchive").on_press(Message::UnarchiveTask(row.task.id))
         } else {
-            ("Archive", Message::ArchiveTask(row.task.id))
+            widget::button::destructive("Archive").on_press(Message::ArchiveTask(row.task.id))
         };
 
         widget::column(vec![
             widget::text::body(title).into(),
             totals_line.into(),
             widget::row(vec![
-                widget::button::text("Edit")
+                widget::button::standard("Edit")
                     .on_press(Message::StartEditTask(row.task.id))
                     .into(),
-                widget::button::text(archive_label)
-                    .on_press(archive_message)
-                    .into(),
-                widget::button::text("History")
+                archive_button.into(),
+                widget::button::standard("History")
                     .on_press(Message::OpenSessionLog(row.task.id))
                     .into(),
             ])
@@ -470,6 +478,7 @@ impl AppModel {
             .into(),
         );
 
+        children.push(widget::divider::horizontal::default().into());
         children.push(widget::text::caption("Add a session").into());
         children.push(
             widget::text_input("Start: YYYY-MM-DD HH:MM", state.new_start.clone())
@@ -487,23 +496,28 @@ impl AppModel {
                 .into(),
         );
         children.push(
-            widget::button::text("Add session")
+            widget::button::suggested("Add session")
                 .on_press(Message::AddSession)
                 .into(),
         );
 
+        children.push(widget::divider::horizontal::default().into());
         children.push(widget::text::caption("Sessions").into());
         let filtered = self.filtered_sessions(state);
         if filtered.is_empty() {
             children.push(widget::text::body("No sessions in range").into());
         } else {
-            for session in filtered {
+            for (i, session) in filtered.into_iter().enumerate() {
+                if i > 0 {
+                    children.push(widget::divider::horizontal::light().into());
+                }
                 children.push(self.view_session_row(state, session));
             }
         }
 
+        children.push(widget::divider::horizontal::default().into());
         children.push(
-            widget::button::text("Back")
+            widget::button::standard("Back")
                 .on_press(Message::BackToTaskManager)
                 .into(),
         );
@@ -525,10 +539,10 @@ impl AppModel {
                         .on_input(Message::EditSessionNoteChanged)
                         .into(),
                     widget::row(vec![
-                        widget::button::text("Save")
+                        widget::button::suggested("Save")
                             .on_press(Message::SaveSessionEdit)
                             .into(),
-                        widget::button::text("Cancel")
+                        widget::button::standard("Cancel")
                             .on_press(Message::CancelSessionEdit)
                             .into(),
                     ])
@@ -552,10 +566,10 @@ impl AppModel {
         widget::column(vec![
             widget::text::body(line).into(),
             widget::row(vec![
-                widget::button::text("Edit")
+                widget::button::standard("Edit")
                     .on_press(Message::StartEditSession(session.id))
                     .into(),
-                widget::button::text("Delete")
+                widget::button::destructive("Delete")
                     .on_press(Message::DeleteSession(session.id))
                     .into(),
             ])
@@ -567,27 +581,39 @@ impl AppModel {
     }
 }
 
-/// A row of small buttons, one per `db::Period`, for picking a task's
-/// `main_metric`. The selected period's label is bracketed.
+/// A 3-then-2 grid of buttons, one per `db::Period`, for picking a task's
+/// `main_metric`. Split across two rows rather than one — five buttons in
+/// a single row don't fit the popup's width without "All" wrapping onto
+/// its own line mid-word. The selected period is a `suggested` (accent)
+/// button; the rest are `standard`.
 fn period_selector(
     selected: db::Period,
     on_select: impl Fn(db::Period) -> Message + Copy + 'static,
 ) -> Element<'static, Message> {
-    let buttons = db::Period::ALL
-        .into_iter()
-        .map(|period| {
-            let label = if period == selected {
-                format!("[{}]", period.short_label())
-            } else {
-                period.short_label().to_string()
-            };
-            widget::button::text(label)
-                .on_press(on_select(period))
-                .into()
-        })
-        .collect::<Vec<Element<'static, Message>>>();
+    let button = move |period: db::Period| -> Element<'static, Message> {
+        let label = period.short_label();
+        let button = if period == selected {
+            widget::button::suggested(label)
+        } else {
+            widget::button::standard(label)
+        };
+        button.on_press(on_select(period)).into()
+    };
 
-    widget::row(buttons).spacing(4).into()
+    widget::column(vec![
+        widget::row(vec![
+            button(db::Period::Day),
+            button(db::Period::Week),
+            button(db::Period::Month),
+        ])
+        .spacing(4)
+        .into(),
+        widget::row(vec![button(db::Period::Year), button(db::Period::AllTime)])
+            .spacing(4)
+            .into(),
+    ])
+    .spacing(4)
+    .into()
 }
 
 impl cosmic::Application for AppModel {

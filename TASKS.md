@@ -6,18 +6,54 @@ decisions change instead of re-deriving them from chat history.
 
 ## Picking back up — as of 2026-08-05
 
-Phases 0-3 are committed (see git log) — Phase 3 including the "second
-window doesn't render in an applet" bug and its fix (see "Known bug,
-fixed" below), both **user-confirmed working live**. Phase 4
-(task-management view: add/edit/archive tasks, totals across all
-periods) is committed; the user said "Good job!" and moved on to Phase 5
-without explicitly saying they'd re-tested add/edit/archive/unarchive in
-the live panel themselves — treat Phase 4 as *probably* fine but not
-to the same confirmed-live standard as Phase 3, if something in its
-neighborhood ever misbehaves. Phase 5 (session log: view/edit/delete/
-backfill a task's full session history, date-range filterable) is
-code-complete on top of that, not yet committed or live-verified — see
-"Phase 5 state" below.
+Phases 0-5 are committed (see git log) and **all user-confirmed working
+live**, including Phase 3's "second window doesn't render in an applet"
+bug and its fix (see "Known bug, fixed" below) and Phase 5's session log
+(the user said "Everything working!" after testing add/edit/delete/
+filter/backfill in the real panel, with screenshots). Phase 4
+(task-management add/edit/archive) was accepted with "Good job!" but
+without an explicit statement of live re-testing — treat it as *probably*
+fine, just not to the same confirmed-by-screenshot standard as 3 and 5,
+if something in its neighborhood ever misbehaves.
+
+A visual-polish pass followed, driven by the user's screenshots of all
+three popup views (see "Visual polish pass" below) — not yet committed
+or re-verified live as of this note.
+
+### Visual polish pass (post Phase 5, pre-commit)
+
+From screenshots: every button was `widget::button::text` (bare colored
+label, no chrome), the 5-button period picker wrapped "All time" onto a
+second line mid-word, and same-view content ran together with no visual
+separation between tasks/sessions or before nav buttons like "More"/
+"Back". Fixed:
+
+- Buttons now use real button classes:
+  `suggested` (accent-filled) for the primary/positive action in a
+  context — Start, Add task, Add session, Save; `destructive` (red) for
+  Stop and Delete and *going into* Archive (not Unarchive — reversible,
+  so it stays `standard`); `standard` (bordered, neutral) for
+  everything else — Edit, History, Back, Cancel, More, Unarchive.
+- `Period::short_label`: "All time" → "All" (one word, so 5 periods fit
+  without wrapping).
+- `period_selector` is now a 3-then-2 button grid (was one 5-button row)
+  with the *selected* period shown as a `suggested` button instead of
+  `[bracketed]` text — reads as an actual toggle now, not just text.
+- `widget::divider::horizontal::default()` between sibling tasks/manager
+  rows, and before "More"/"Back" nav buttons, in all three views;
+  `::light()` between individual sessions in the history view (a finer
+  visual weight since there can be many of them).
+- Nothing about the underlying widget *tree structure* changed (no new
+  layout primitives risked) — this was a styling-and-separators pass
+  only, deliberately conservative given how the Phase 3 `window::open`
+  attempt went. `cargo build`/`--release`/`test` clean, 39 tests still
+  passing (styling isn't asserted by tests — nothing to update there).
+  Reinstalled to `~/.local/bin/cosmic-time-tracker`.
+- **Not yet re-verified live.** Next time in the panel: confirm buttons
+  now look like buttons (filled/bordered, not bare text), the period
+  picker in the manager's add-task form and in each task's edit form
+  shows two rows without wrapping, and dividers show up between tasks,
+  between sessions, and before More/Back.
 
 ### Known bug, fixed: don't open a second top-level window from the applet
 

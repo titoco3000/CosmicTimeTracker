@@ -61,14 +61,16 @@ impl Period {
         }
     }
 
-    /// Short label for the period-picker buttons in the task-manager UI.
+    /// Short label for the period-picker buttons and manager-row totals
+    /// line — kept to one word so five of them fit the popup without
+    /// wrapping mid-word.
     pub fn short_label(self) -> &'static str {
         match self {
             Period::Day => "Day",
             Period::Week => "Week",
             Period::Month => "Month",
             Period::Year => "Year",
-            Period::AllTime => "All time",
+            Period::AllTime => "All",
         }
     }
 }
