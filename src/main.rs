@@ -5,8 +5,9 @@
 //! See TASKS.md for the phased plan and idea.md for the original concept.
 
 mod app;
-// Not yet wired into the applet UI — that's Phase 2. Silence
-// not-yet-used warnings on the public API surface until then.
+// Most of `db`'s API surface (create_task, sessions, totals) isn't wired
+// into the UI yet — that lands across Phases 3-6. Silence not-yet-used
+// warnings until then rather than leaving them accumulate as noise.
 #[allow(dead_code, unused_imports)]
 mod db;
 

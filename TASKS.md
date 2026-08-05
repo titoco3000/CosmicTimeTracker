@@ -6,25 +6,35 @@ decisions change instead of re-deriving them from chat history.
 
 ## Picking back up — as of 2026-08-05
 
-Phase 0 is code-complete and committed (`cb6f95a`). Applet skeleton
-confirmed rendering live in the COSMIC panel (manual GUI step done).
+Phase 0 and Phase 1 are code-complete and committed (see git log). Phase 2
+(applet shell) is code-complete, not yet committed:
 
-Phase 1 (data layer) is now also code-complete, not yet committed: `src/db/`
-(`mod.rs`, `tasks.rs`, `sessions.rs`, `totals.rs`) implements the schema
-below, task/session CRUD, `start_tracking`/`stop_tracking`, the
-overlap-check-in-transaction for manual edits, and the period-boundary
-totals query (day/week/month/year/all-time, `WeekStart::Monday`/`Sunday`).
-16 unit tests, all passing, all deterministic (no wall-clock dependency —
-`total_for_task` delegates to a `now`-injectable `total_for_task_at` used
-by tests). `mod db;` is wired into `main.rs` but **not yet called from
-`app.rs`** — that's Phase 2. Commit this before starting Phase 2.
+- `app.rs` now owns an `Option<rusqlite::Connection>` (opened via
+  `db::open()` in `init`, `None` + stderr log on failure rather than
+  panicking the applet) and a cached `Vec<db::Task>`, refreshed via
+  `refresh_tasks()` on init and every popup open.
+- `view_window` renders one line of `widget::text::body` per task, or a
+  "no tasks yet" / "couldn't open the database" fallback line.
+- Verified automatically: `cargo build`/`cargo test` clean, and
+  `timeout 4 ./target/release/cosmic-time-tracker` runs the full init path
+  (DB open + migration + list_tasks) for 4s with no panic/stderr output.
+- **Not yet verified visually**: the live panel instance is still running
+  the pre-Phase-2 binary in memory. Binary/desktop-file/icon were
+  reinstalled to `~/.local/bin` etc. (see README step 1-3), but
+  `cosmic-panel` won't pick up the new binary until the panel (or the
+  session) restarts — deliberately left as a manual step since restarting
+  `cosmic-panel` affects the live desktop. After restarting it, click the
+  panel icon and confirm the popup shows "No tasks yet — task management
+  coming soon" (there's no way yet to create a task, so an empty list is
+  expected and correct).
 
 Loose end, not urgent: `sudo dnf install wayland-devel libxkbcommon-devel
 mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so future
 builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo workaround.
 
-Next: **Phase 2 — Applet shell**. Wire `db::open()` into `AppModel::init`,
-load tasks into the popup, add a manifest-level `.desktop` check.
+Next: **Phase 3 — Main panel UX**. This is also where `create_task` first
+gets a caller, so the "no tasks yet" empty state above becomes testable
+end-to-end.
 
 ## Finalized design decisions
 
@@ -150,9 +160,13 @@ WHERE task_id = ?1 AND id != ?2
   the schema, unused so far).
 
 ### Phase 2 — Applet shell
-- [ ] Panel icon (clock), click opens popup
-- [ ] `.desktop` file + applet manifest so `cosmic-panel` can load it
-- [ ] Popup skeleton wired to the `db` module
+- [x] Panel icon (clock), click opens popup (done in Phase 0)
+- [x] `.desktop` file + applet manifest so `cosmic-panel` can load it
+      (done in Phase 0)
+- [x] Popup skeleton wired to the `db` module — `AppModel` opens the DB in
+      `init`, caches `list_tasks` results, refreshes on popup open, and
+      renders task names (or an empty/error fallback) in `view_window`
+      (`src/app.rs`)
 
 ### Phase 3 — Main panel UX
 - [ ] Task row: name, big live timer (subscription-driven, 1s tick) when

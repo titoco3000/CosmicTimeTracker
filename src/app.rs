@@ -1,24 +1,30 @@
 // SPDX-License-Identifier: MIT
 
-//! Blank applet skeleton: a panel icon that opens an empty popup.
-//!
-//! This is Phase 0 scaffolding only (see TASKS.md). No task list, no
-//! timers, no database yet — just confirming the applet loads and the
-//! panel-icon / popup lifecycle works.
+//! Applet shell (Phase 2, see TASKS.md): a panel icon that opens a popup
+//! backed by the `db` module. No timers, no task management UI yet — this
+//! phase is about proving the popup renders whatever `db::list_tasks`
+//! returns, nothing more.
 
 use cosmic::iced::platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup};
-use cosmic::iced::{window::Id, Limits, Subscription, Task};
+use cosmic::iced::{Limits, Subscription, Task, window::Id};
 use cosmic::prelude::*;
 use cosmic::widget;
 
+use crate::db;
+
 /// The application model stores app-specific state used to describe its
 /// interface and drive its logic.
-#[derive(Default)]
 pub struct AppModel {
     /// Application state which is managed by the COSMIC runtime.
     core: cosmic::Core,
     /// The popup id, if the popup is currently open.
     popup: Option<Id>,
+    /// `None` if opening the database failed — the popup falls back to an
+    /// error message rather than panicking the whole applet over it.
+    db: Option<rusqlite::Connection>,
+    /// Cached from the last `db::list_tasks` call; refreshed whenever the
+    /// popup opens.
+    tasks: Vec<db::Task>,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -26,6 +32,21 @@ pub struct AppModel {
 pub enum Message {
     TogglePopup,
     PopupClosed(Id),
+}
+
+impl AppModel {
+    /// Re-reads the task list from the database, if it's open. Logs and
+    /// leaves `self.tasks` untouched on query failure — Phase 7 will wire
+    /// this up to a user-visible toast.
+    fn refresh_tasks(&mut self) {
+        let Some(conn) = self.db.as_ref() else {
+            return;
+        };
+        match db::list_tasks(conn, false) {
+            Ok(tasks) => self.tasks = tasks,
+            Err(err) => eprintln!("cosmic-time-tracker: failed to list tasks: {err}"),
+        }
+    }
 }
 
 impl cosmic::Application for AppModel {
@@ -45,10 +66,21 @@ impl cosmic::Application for AppModel {
     }
 
     fn init(core: cosmic::Core, _flags: Self::Flags) -> (Self, Task<cosmic::Action<Self::Message>>) {
-        let app = AppModel {
-            core,
-            ..Default::default()
+        let db = match db::open() {
+            Ok(conn) => Some(conn),
+            Err(err) => {
+                eprintln!("cosmic-time-tracker: failed to open database: {err}");
+                None
+            }
         };
+
+        let mut app = AppModel {
+            core,
+            popup: None,
+            db,
+            tasks: Vec::new(),
+        };
+        app.refresh_tasks();
 
         (app, Task::none())
     }
@@ -66,13 +98,26 @@ impl cosmic::Application for AppModel {
             .into()
     }
 
-    /// The popup shown when the panel icon is clicked. Empty for now.
+    /// The popup shown when the panel icon is clicked: whatever `db` has
+    /// for tasks right now, or an explanation if there's nothing to show.
     fn view_window(&self, _id: Id) -> Element<'_, Self::Message> {
-        let content = widget::column(Vec::new())
-            .padding(12)
-            .push(widget::text::body(
-                "Cosmic Time Tracker — task list coming soon",
-            ));
+        let mut children: Vec<Element<'_, Self::Message>> = Vec::new();
+
+        if self.db.is_none() {
+            children.push(
+                widget::text::body("Couldn't open the task database — see logs").into(),
+            );
+        } else if self.tasks.is_empty() {
+            children.push(
+                widget::text::body("No tasks yet — task management coming soon").into(),
+            );
+        } else {
+            for task in &self.tasks {
+                children.push(widget::text::body(task.name.clone()).into());
+            }
+        }
+
+        let content = widget::column(children).padding(12).spacing(8);
 
         self.core.applet.popup_container(content).into()
     }
@@ -89,6 +134,8 @@ impl cosmic::Application for AppModel {
                 return if let Some(p) = self.popup.take() {
                     destroy_popup(p)
                 } else {
+                    self.refresh_tasks();
+
                     let new_id = Id::unique();
                     self.popup.replace(new_id);
                     let mut popup_settings = self.core.applet.get_popup_settings(
