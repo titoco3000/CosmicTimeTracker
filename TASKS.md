@@ -6,24 +6,25 @@ decisions change instead of re-deriving them from chat history.
 
 ## Picking back up — as of 2026-08-05
 
-Phase 0 is code-complete and committed (`cb6f95a`). Applet builds, installs,
-and runs standalone without crashing. Two loose ends before Phase 1:
+Phase 0 is code-complete and committed (`cb6f95a`). Applet skeleton
+confirmed rendering live in the COSMIC panel (manual GUI step done).
 
-- [ ] **Manual, GUI-only step**: add the applet to the live panel via
-      COSMIC Settings → Panel → Configure panel applets → "Cosmic Time
-      Tracker". Installed at `~/.local/bin/cosmic-time-tracker` +
-      `~/.local/share/applications/com.20dash.CosmicAppletTimeTracker.desktop`.
-      Not yet visually confirmed rendering *inside* the panel itself (only
-      confirmed it runs standalone without crashing) — check this first.
-- [ ] Optional cleanup: `sudo dnf install wayland-devel libxkbcommon-devel
-      mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so
-      future builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo
-      workaround. Not urgent — current setup already builds fine.
+Phase 1 (data layer) is now also code-complete, not yet committed: `src/db/`
+(`mod.rs`, `tasks.rs`, `sessions.rs`, `totals.rs`) implements the schema
+below, task/session CRUD, `start_tracking`/`stop_tracking`, the
+overlap-check-in-transaction for manual edits, and the period-boundary
+totals query (day/week/month/year/all-time, `WeekStart::Monday`/`Sunday`).
+16 unit tests, all passing, all deterministic (no wall-clock dependency —
+`total_for_task` delegates to a `now`-injectable `total_for_task_at` used
+by tests). `mod db;` is wired into `main.rs` but **not yet called from
+`app.rs`** — that's Phase 2. Commit this before starting Phase 2.
 
-Then start **Phase 1 — Data layer** (SQLite `db` module): schema/migration,
-`start_tracking`/`stop_tracking`, overlap-check-in-transaction for manual
-edits, and the period-boundary totals query. Schema is already fully
-specified below — no design work left, just implementation.
+Loose end, not urgent: `sudo dnf install wayland-devel libxkbcommon-devel
+mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so future
+builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo workaround.
+
+Next: **Phase 2 — Applet shell**. Wire `db::open()` into `AppModel::init`,
+load tasks into the popup, add a manifest-level `.desktop` check.
 
 ## Finalized design decisions
 
@@ -128,17 +129,25 @@ WHERE task_id = ?1 AND id != ?2
         thing to suspect.
 
 ### Phase 1 — Data layer
-- [ ] `db` module: open/create DB at XDG data dir, run schema migration(s)
-- [ ] `create_task`, `list_tasks`, `edit_task`, `archive_task`
-- [ ] `start_tracking(task_id)`, `stop_tracking(task_id)` (unique-index
-      enforced, one open session per task)
-- [ ] `edit_session`, `delete_session`, `add_manual_session` — all routed
-      through the overlap-check-in-transaction path
-- [ ] Totals: period-boundary calculation (respecting `week_start` setting
-      and local timezone) + clip-and-sum query for day/week/month/year/
-      all-time
-- [ ] Unit tests: boundary clipping across a period edge, overlap rejection,
-      multi-day-open-session totals
+- [x] `db` module: open/create DB at XDG data dir, run schema migration(s)
+      (`src/db/mod.rs` — `open()` for the real XDG-path DB with WAL mode,
+      `open_in_memory()` for tests)
+- [x] `create_task`, `list_tasks`, `edit_task`, `archive_task`
+      (`src/db/tasks.rs`)
+- [x] `start_tracking(task_id)`, `stop_tracking(task_id)` (unique-index
+      enforced, one open session per task) (`src/db/sessions.rs`)
+- [x] `edit_session`, `delete_session`, `add_manual_session` — all routed
+      through the overlap-check-in-transaction path (`src/db/sessions.rs`)
+- [x] Totals: period-boundary calculation (respecting `week_start` setting
+      and local timezone via `jiff`) + clip-and-sum query for day/week/
+      month/year/all-time (`src/db/totals.rs`)
+- [x] Unit tests: boundary clipping across a period edge (midnight-spanning
+      session), overlap rejection (same-task rejected, cross-task and
+      self-edit allowed), open-session-clipped-to-now totals — 16 tests,
+      `cargo test --bin cosmic-time-tracker`
+- Not done here, deferred to Phase 6: `week_start` is a `WeekStart` enum
+  parameter today, not yet read from the `settings` table (table exists in
+  the schema, unused so far).
 
 ### Phase 2 — Applet shell
 - [ ] Panel icon (clock), click opens popup

@@ -6,6 +6,10 @@ description = "A COSMIC panel applet for tracking time spent on tasks"
 license = "MIT"
 
 [dependencies]
+dirs = "6.0.0"
+jiff = "0.2.35"
+rusqlite = { version = "0.40.1", features = ["bundled"] }
+thiserror = "2.0.19"
 tokio = { version = "1", features = ["full"] }
 
 [dependencies.libcosmic]
