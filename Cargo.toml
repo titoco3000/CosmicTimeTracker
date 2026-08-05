@@ -6,3 +6,24 @@ description = "A COSMIC panel applet for tracking time spent on tasks"
 license = "MIT"
 
 [dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+# See https://github.com/pop-os/libcosmic/blob/master/Cargo.toml for available features.
+features = [
+    # Applet support (panel icon + popup surface via layer-shell)
+    "applet",
+    "applet-token",
+    # Support creating additional application windows.
+    "multi-window",
+    # Uses tokio as the executor for the runtime.
+    "tokio",
+    # Add Wayland support to winit.
+    "wayland",
+    "winit",
+]
+
+# Uncomment to test against a locally-cloned libcosmic checkout.
+# [patch.'https://github.com/pop-os/libcosmic']
+# libcosmic = { path = "../libcosmic" }

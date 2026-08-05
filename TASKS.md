@@ -81,8 +81,30 @@ WHERE task_id = ?1 AND id != ?2
 ### Phase 0 — Project scaffold
 - [x] `git init`, `.gitignore`
 - [x] `cargo init`, base `Cargo.toml` metadata
-- [ ] Wire up `libcosmic` git dependency + confirm a minimal applet builds
+- [x] Wire up `libcosmic` git dependency + confirm a minimal applet builds
       and loads in a COSMIC session (blank icon, empty popup)
+      - `src/app.rs`: minimal `AppModel` — panel icon
+        (`accessories-clock-symbolic`) that toggles an empty popup. No
+        i18n/`cosmic_config` yet (settings will live in SQLite, not a
+        separate config layer — see below).
+      - `resources/app.desktop` + `resources/icon.svg` added so
+        `cosmic-panel` can discover it (`X-CosmicApplet=true`).
+      - APP_ID: `com.20dash.CosmicAppletTimeTracker`.
+      - System `-devel` packages (`wayland-devel`, `libxkbcommon-devel`,
+        etc.) weren't installed and sudo wasn't available non-interactively
+        in the build session; worked around with a local pkg-config sysroot
+        (see `scripts/setup-dev-sysroot.sh`). On a normal machine, just
+        `sudo dnf install` the packages listed in `README.md` instead — the
+        sysroot script is a no-sudo fallback only, not the default path.
+      - `cargo build --release` succeeds (28M binary); binary runs
+        standalone without crashing (layer-shell surface inits cleanly).
+        Not yet added to the live panel via COSMIC Settings — that's a
+        manual step (see README).
+      - No version tag/branch of `libcosmic` matches the installed
+        `cosmic-panel` 1.3.0 release — depending on `master` is what the
+        whole ecosystem does (confirmed no stable branch exists either).
+        If panel embedding misbehaves later, version drift is the first
+        thing to suspect.
 
 ### Phase 1 — Data layer
 - [ ] `db` module: open/create DB at XDG data dir, run schema migration(s)

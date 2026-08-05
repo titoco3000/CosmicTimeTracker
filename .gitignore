@@ -1,4 +1,6 @@
 /target
+/.dev-sysroot
+/.dev-sysroot-rpms
 
 # local SQLite data (real data lives under XDG_DATA_HOME at runtime, but
 # ignore stray dev DBs in the repo just in case)
