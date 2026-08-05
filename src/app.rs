@@ -3,8 +3,16 @@
 //! Applet shell + main panel UX (Phases 2-3, see TASKS.md): a panel icon
 //! that opens a popup listing tasks, each with a live timer while
 //! tracking, a period total, and a start/stop button. A "More" button
-//! opens a second top-level window — its content is a Phase 4 stub for
-//! now.
+//! switches the *same* popup to a task-management view.
+//!
+//! Earlier this used a genuine second top-level window
+//! (`iced::window::open`) for task management, matching the phased plan's
+//! original "task management window" wording. That rendered as a
+//! transparent, unresponsive window with only a title bar when actually
+//! embedded in a live panel (never crashed, never logged an error — it
+//! just didn't work) — real top-level windows apparently don't render
+//! correctly from inside an applet's layer-shell process. Switched to an
+//! in-popup view mode instead, which needs no second window at all.
 
 use std::time::Duration;
 
@@ -29,15 +37,22 @@ struct TaskRow {
     period_total_secs: i64,
 }
 
+/// Which content the popup is currently showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PopupView {
+    #[default]
+    Tasks,
+    TaskManager,
+}
+
 /// The application model stores app-specific state used to describe its
 /// interface and drive its logic.
 pub struct AppModel {
     /// Application state which is managed by the COSMIC runtime.
     core: cosmic::Core,
-    /// The panel popup id, if it's currently open.
+    /// The popup id, if it's currently open.
     popup: Option<window::Id>,
-    /// The task management window id, if it's currently open.
-    task_manager: Option<window::Id>,
+    popup_view: PopupView,
     /// `None` if opening the database failed — the popup falls back to an
     /// error message rather than panicking the whole applet over it.
     db: Option<rusqlite::Connection>,
@@ -54,9 +69,10 @@ pub enum Message {
     Tick,
     /// Start tracking a task if it isn't already, stop it if it is.
     ToggleTracking(i64),
+    /// Switch the popup to the task-management view.
     OpenTaskManager,
-    TaskManagerOpened(window::Id),
-    TaskManagerClosed(window::Id),
+    /// Switch the popup back to the task list.
+    BackToTasks,
 }
 
 impl AppModel {
@@ -140,7 +156,7 @@ impl AppModel {
         .into()
     }
 
-    fn view_popup(&self) -> Element<'_, Message> {
+    fn view_tasks(&self) -> Element<'_, Message> {
         let mut children: Vec<Element<'_, Message>> = Vec::new();
 
         if self.db.is_none() {
@@ -163,19 +179,20 @@ impl AppModel {
                 .into(),
         );
 
-        let content = widget::column(children).padding(12).spacing(12);
-        self.core.applet.popup_container(content).into()
+        widget::column(children).padding(12).spacing(12).into()
     }
 
     fn view_task_manager(&self) -> Element<'_, Message> {
-        let content = widget::column(vec![
-            widget::text::title3("Task management").into(),
+        widget::column(vec![
+            widget::text::title4("Task management").into(),
             widget::text::body("Coming in Phase 4 — add, edit, and archive tasks here.").into(),
+            widget::button::text("Back")
+                .on_press(Message::BackToTasks)
+                .into(),
         ])
-        .padding(24)
-        .spacing(12);
-
-        widget::container(content).into()
+        .padding(12)
+        .spacing(12)
+        .into()
     }
 }
 
@@ -207,21 +224,27 @@ impl cosmic::Application for AppModel {
         let mut app = AppModel {
             core,
             popup: None,
-            task_manager: None,
+            popup_view: PopupView::default(),
             db,
             rows: Vec::new(),
         };
         app.refresh_tasks();
 
-        (app, Task::none())
+        // Debug-only escape hatch: standalone runs normally show just the
+        // panel-button surface, with nothing to click to open the popup.
+        // Setting this opens it immediately, for screenshotting outside a
+        // real panel. Not meant to ship long-term — see TASKS.md.
+        let initial_task = if std::env::var_os("CTT_AUTO_OPEN_POPUP").is_some() {
+            cosmic::task::message(Message::TogglePopup)
+        } else {
+            Task::none()
+        };
+
+        (app, initial_task)
     }
 
     fn on_close_requested(&self, id: window::Id) -> Option<Message> {
-        if self.task_manager == Some(id) {
-            Some(Message::TaskManagerClosed(id))
-        } else {
-            Some(Message::PopupClosed(id))
-        }
+        Some(Message::PopupClosed(id))
     }
 
     /// The applet's button in the panel.
@@ -233,14 +256,14 @@ impl cosmic::Application for AppModel {
             .into()
     }
 
-    /// The panel popup for `self.popup`, or the task management window
-    /// for `self.task_manager` — whichever `id` belongs to.
-    fn view_window(&self, id: window::Id) -> Element<'_, Self::Message> {
-        if Some(id) == self.task_manager {
-            self.view_task_manager()
-        } else {
-            self.view_popup()
-        }
+    /// The popup — either the task list or the task-management view,
+    /// depending on `self.popup_view`.
+    fn view_window(&self, _id: window::Id) -> Element<'_, Self::Message> {
+        let content = match self.popup_view {
+            PopupView::Tasks => self.view_tasks(),
+            PopupView::TaskManager => self.view_task_manager(),
+        };
+        self.core.applet.popup_container(content).into()
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
@@ -259,6 +282,7 @@ impl cosmic::Application for AppModel {
                 return if let Some(p) = self.popup.take() {
                     destroy_popup(p)
                 } else {
+                    self.popup_view = PopupView::Tasks;
                     self.refresh_tasks();
 
                     let new_id = window::Id::unique();
@@ -307,19 +331,11 @@ impl cosmic::Application for AppModel {
                 self.refresh_tasks();
             }
             Message::OpenTaskManager => {
-                if self.task_manager.is_none() {
-                    let (id, spawn) = window::open(window::Settings::default());
-                    self.task_manager = Some(id);
-                    return spawn.map(|id| cosmic::Action::App(Message::TaskManagerOpened(id)));
-                }
+                self.popup_view = PopupView::TaskManager;
             }
-            Message::TaskManagerOpened(id) => {
-                self.task_manager = Some(id);
-            }
-            Message::TaskManagerClosed(id) => {
-                if self.task_manager == Some(id) {
-                    self.task_manager = None;
-                }
+            Message::BackToTasks => {
+                self.popup_view = PopupView::Tasks;
+                self.refresh_tasks();
             }
         }
         Task::none()

@@ -7,7 +7,43 @@ decisions change instead of re-deriving them from chat history.
 ## Picking back up — as of 2026-08-05
 
 Phases 0-1 are committed (see git log). Phase 2 is committed (`10b1a68`).
-Phase 3 (main panel UX) is code-complete, not yet committed:
+Phase 3 (main panel UX) went through a real-panel regression and a fix —
+see "Known bug, fixed" below — and is code-complete, not yet committed.
+
+### Known bug, fixed: don't open a second top-level window from the applet
+
+Phase 3 originally gave "More" a `Message::OpenTaskManager` handler that
+called `iced::window::open(..)` to spawn a genuine second top-level
+window for task management (title bar and all), matching the plan's
+"task management window" wording literally. **Confirmed broken in the
+live panel**: clicking "More" opened a transparent, unresponsive window
+with only a title bar — no crash, no panic, no stderr output, it just
+didn't render or accept input. Standalone (`cargo run` /
+`CTT_AUTO_OPEN_POPUP=1 cargo run`) never reproduced it — the popup itself
+was always fine, confirmed by the user (task list rendered correctly;
+only "More" broke it). Root cause not fully diagnosed (most likely: an
+applet's process/surface setup isn't equipped for a genuine `xdg_toplevel`
+window the way a normal `cosmic::app::run` application is — the
+`multi-window` example that pattern was copied from is *not* an applet),
+but not worth digging further into *why* — the fix is to not do that.
+
+Fixed by keeping task management **inside the same popup** instead: added
+a `PopupView { Tasks, TaskManager }` enum field on `AppModel`. "More" sets
+`popup_view = TaskManager`, "Back" sets it back to `Tasks`; `view_window`
+picks which content to render based on it. No second window, no
+`window::open`, no `on_close_requested` branching. If a *real* separate
+window ever turns out to be necessary later, treat it as a research spike
+on its own (probably: spawn a genuinely separate process/binary, the way
+some applets shell out to `cosmic-settings`, rather than a second window
+inside the applet's own event loop) — don't just retry `window::open`.
+
+Debug tool added along the way and kept: setting `CTT_AUTO_OPEN_POPUP=1`
+when running the binary standalone dispatches `Message::TogglePopup`
+immediately on init, so the popup content can be exercised (though not
+screenshotted — no automated screenshotting of the user's live session)
+without a click. Doesn't affect normal (panel-embedded) operation.
+
+### Phase 3 state
 
 - `app.rs`'s `TaskRow` (per-task: the `db::Task`, `open_since: Option<i64>`
   from `db::open_session_start`, and `period_total_secs` from
@@ -21,32 +57,28 @@ Phase 3 (main panel UX) is code-complete, not yet committed:
   not tracking) / small "Nh Nm this <period>" line / a Start-or-Stop
   button wired to `Message::ToggleTracking(task_id)` →
   `db::start_tracking`/`db::stop_tracking`.
-- "More" button → `Message::OpenTaskManager` → `iced::window::open(..)`,
-  a real second top-level window (not a layer-shell popup), dispatched in
-  `view_window` by comparing the `window::Id` against `self.task_manager`.
-  Its content is a placeholder ("Coming in Phase 4") — Phase 4 fills in
-  the actual add/edit/archive UI.
+- "More" / "Back" switch `popup_view` between the task list and a
+  placeholder task-management view ("Coming in Phase 4") — see above.
 - Verified automatically: `cargo build`/`cargo build --release`/
-  `cargo test` all clean (20 unit tests, including new ones for
-  `format_hms`/`format_human` and `db::open_session_start`), and
-  `timeout 5 ./target/release/cosmic-time-tracker` runs standalone for 5s
-  with no panic/stderr output.
-- **Not yet verified visually** (same reason as Phase 2 — restarting
-  `cosmic-panel` touches the live desktop, left as a manual step):
-  binary reinstalled to `~/.local/bin/cosmic-time-tracker`. After
-  restarting the panel (or logging out/in), click the icon and confirm
-  the empty-state text still shows (still no task-creation UI — that's
-  Phase 4), then click "More" and confirm a second window opens showing
-  "Task management — Coming in Phase 4".
+  `cargo test` all clean (20 unit tests), and
+  `timeout 4 ./target/release/cosmic-time-tracker` runs standalone with
+  no panic/stderr output.
+- **Popup content itself is user-confirmed working** (task list rendered
+  correctly in the live panel). The "More" fix above is reinstalled to
+  `~/.local/bin/cosmic-time-tracker` but **not yet re-verified live** —
+  next time you're in the panel, click "More" and confirm it switches to
+  the placeholder task-management view in the *same* popup (no second
+  window), and "Back" returns to the task list.
 
 Loose end, not urgent: `sudo dnf install wayland-devel libxkbcommon-devel
 mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so future
 builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo workaround.
 
-Next: **Phase 4 — Task management window**. This is where `create_task`,
-`edit_task`, and `archive_task` first get callers, so the "no tasks yet"
-empty state finally becomes testable end-to-end (add a task, watch it
-appear in the popup with a working Start/Stop button).
+Next: **Phase 4 — Task management window** (in-popup, not a separate
+window — see above). This is where `create_task`, `edit_task`, and
+`archive_task` first get callers, so the "no tasks yet" empty state
+finally becomes testable end-to-end (add a task, watch it appear in the
+popup with a working Start/Stop button).
 
 ## Finalized design decisions
 
@@ -185,10 +217,13 @@ WHERE task_id = ?1 AND id != ?2
       tracking, small "N this <mainMetric>" total, play/pause button
       (`src/app.rs` — `TaskRow`, `view_row`, `Message::Tick`/
       `ToggleTracking`)
-- [x] "More" button → opens task management window (real top-level
-      `iced::window::open`, not a popup; content is a Phase 4 placeholder)
+- [x] "More" button → switches the popup to a task-management view
+      (`PopupView` enum on `AppModel`; content is a Phase 4 placeholder).
+      **Not** a second top-level window — that was tried first via
+      `iced::window::open` and confirmed broken live (transparent,
+      unresponsive, no error). See "Known bug, fixed" above.
 
-### Phase 4 — Task management window
+### Phase 4 — Task management view
 - [ ] Add / remove / edit tasks (name, main_metric)
 - [ ] View totals per task across all periods
 
