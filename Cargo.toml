@@ -1,0 +1,8 @@
+[package]
+name = "cosmic-time-tracker"
+version = "0.1.0"
+edition = "2024"
+description = "A COSMIC panel applet for tracking time spent on tasks"
+license = "MIT"
+
+[dependencies]

@@ -1,0 +1,133 @@
+# Task Breakdown
+
+Working plan for `cosmic-time-tracker`, a COSMIC panel applet. See `idea.md` for
+the original concept. This file is the up-to-date reference — update it as
+decisions change instead of re-deriving them from chat history.
+
+## Finalized design decisions
+
+- **Storage**: single SQLite DB (`rusqlite`, bundled feature — no system
+  libsqlite3 dependency) at `~/.local/share/cosmic-time-tracker/data.db`,
+  WAL mode. No more JSON config/data file.
+- **Sessions, not counters**: time is stored as `{task_id, start, end}` rows.
+  `end IS NULL` means "still tracking." All period totals (day/week/month/
+  year/all-time) are *derived* by querying + clipping sessions to the period
+  window at read time — no stored running totals, no midnight/Sunday reset
+  logic, nothing to get out of sync.
+- **Power loss / crash while tracking is a non-issue**: an open session
+  (`end IS NULL`) simply persists across reboots. It only closes when the
+  user explicitly stops it. No reconciliation logic needed.
+- **Simultaneous tracking across tasks is allowed.** Each task's play button
+  is independent. Enforced only per-task: a unique partial index prevents a
+  single task from having two open sessions at once.
+- **Overlap validation**: sessions may NOT overlap other sessions of the
+  *same* task (checked at insert/update time, in the same transaction).
+  Overlaps across different tasks are fine and expected.
+- **Manual editing**: users can view all sessions for a task and fix
+  start/end times by hand (e.g. forgot to stop tracking), or add a session
+  manually to backfill time. This is a first-class feature, not an escape
+  hatch.
+
+### Schema
+
+```sql
+CREATE TABLE tasks (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    main_metric  TEXT NOT NULL DEFAULT 'day',  -- day|week|month|year|all_time
+    archived     INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL
+);
+
+CREATE TABLE sessions (
+    id       INTEGER PRIMARY KEY,
+    task_id  INTEGER NOT NULL REFERENCES tasks(id),
+    start    INTEGER NOT NULL,   -- unix seconds
+    end      INTEGER,            -- NULL = still tracking
+    note     TEXT
+);
+CREATE INDEX idx_sessions_task_start ON sessions(task_id, start);
+
+CREATE UNIQUE INDEX idx_one_open_session_per_task
+    ON sessions(task_id) WHERE end IS NULL;
+
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);  -- e.g. week_start = 'monday'
+```
+
+Overlap check (same transaction as the write):
+```sql
+SELECT COUNT(*) FROM sessions
+WHERE task_id = ?1 AND id != ?2
+  AND start < ?4 AND (end IS NULL OR end > ?3);
+-- ?3 = candidate start, ?4 = candidate end
+```
+
+### Tech stack
+
+- **UI**: `libcosmic` (git dep on pop-os/libcosmic, built on `iced`) —
+  applet button + popup surface via layer-shell. Per-second timer via an
+  `iced::time::every` subscription, not a manual thread.
+- **DB**: `rusqlite` with `bundled` feature.
+- **Time math**: `jiff` (preferred over `chrono` for correct local-time /
+  DST-safe period-boundary arithmetic).
+- **Serde**: only needed if we still want a tiny settings/manifest file;
+  most persistent state now lives in SQLite.
+
+## Phases
+
+### Phase 0 — Project scaffold
+- [x] `git init`, `.gitignore`
+- [x] `cargo init`, base `Cargo.toml` metadata
+- [ ] Wire up `libcosmic` git dependency + confirm a minimal applet builds
+      and loads in a COSMIC session (blank icon, empty popup)
+
+### Phase 1 — Data layer
+- [ ] `db` module: open/create DB at XDG data dir, run schema migration(s)
+- [ ] `create_task`, `list_tasks`, `edit_task`, `archive_task`
+- [ ] `start_tracking(task_id)`, `stop_tracking(task_id)` (unique-index
+      enforced, one open session per task)
+- [ ] `edit_session`, `delete_session`, `add_manual_session` — all routed
+      through the overlap-check-in-transaction path
+- [ ] Totals: period-boundary calculation (respecting `week_start` setting
+      and local timezone) + clip-and-sum query for day/week/month/year/
+      all-time
+- [ ] Unit tests: boundary clipping across a period edge, overlap rejection,
+      multi-day-open-session totals
+
+### Phase 2 — Applet shell
+- [ ] Panel icon (clock), click opens popup
+- [ ] `.desktop` file + applet manifest so `cosmic-panel` can load it
+- [ ] Popup skeleton wired to the `db` module
+
+### Phase 3 — Main panel UX
+- [ ] Task row: name, big live timer (subscription-driven, 1s tick) when
+      tracking, small "N this <mainMetric>" total, play/pause button
+- [ ] "More" button → opens task management window
+
+### Phase 4 — Task management window
+- [ ] Add / remove / edit tasks (name, main_metric)
+- [ ] View totals per task across all periods
+
+### Phase 5 — Session log / manual editing
+- [ ] List sessions for a task, filterable by date range
+- [ ] Inline edit of start/end with overlap-violation error surfaced in UI
+- [ ] Delete session
+- [ ] Add manual session (backfill)
+
+### Phase 6 — Settings
+- [ ] `week_start` (Mon/Sun) stored in `settings` table
+- [ ] Timezone: default to system local; revisit if override is needed
+
+### Phase 7 — Polish
+- [ ] Icon/theming for light + dark panel themes
+- [ ] Error handling / toast for DB failures
+- [ ] Idle/lock-screen behavior — open question, not yet decided: should a
+      running session pause on screen lock, or is "runs until explicitly
+      stopped" absolute? Revisit once basic tracking works.
+
+### Phase 8 — Packaging
+- [ ] Release build, install instructions
+- [ ] Distribution (COPR/AUR/etc.) — TBD, low priority
