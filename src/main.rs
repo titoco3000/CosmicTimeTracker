@@ -5,11 +5,9 @@
 //! See TASKS.md for the phased plan and idea.md for the original concept.
 
 mod app;
-// The session-editing API (edit_session/delete_session/add_manual_session/
-// list_sessions_for_task/Session, plus Error::Overlap and
-// WeekStart::Sunday) isn't wired into the UI yet — that's Phase 5/6.
-// Silence not-yet-used warnings until then rather than leaving them
-// accumulate as noise.
+// `period_bounds` (used only via the higher-level `total_for_task`) and
+// `WeekStart::Sunday` aren't wired into the UI yet — that's Phase 6
+// (settings). Silence not-yet-used warnings until then.
 #[allow(dead_code, unused_imports)]
 mod db;
 

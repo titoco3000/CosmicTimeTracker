@@ -43,6 +43,7 @@ enum PopupView {
     #[default]
     Tasks,
     TaskManager,
+    SessionLog,
 }
 
 /// A task as shown in the task-manager view: its totals across *every*
@@ -59,6 +60,40 @@ struct EditingTask {
     task_id: i64,
     name: String,
     period: db::Period,
+}
+
+/// State for the per-task session history view (Phase 5): every session
+/// for one task, a date-range filter over them, an "add a session" draft,
+/// and (while editing) a draft for one session's start/end/note.
+struct SessionLogState {
+    task_id: i64,
+    task_name: String,
+    /// Unfiltered — `filtered_sessions` applies `filter_from`/`filter_to`
+    /// at render time.
+    sessions: Vec<db::Session>,
+    /// Raw text field values; `YYYY-MM-DD`, parsed at render/filter time.
+    /// Empty means "no bound".
+    filter_from: String,
+    filter_to: String,
+    new_start: String,
+    new_end: String,
+    new_note: String,
+    /// `Some` while a session row is in edit mode.
+    editing: Option<EditingSession>,
+    /// Set on the last failed add/edit/delete — e.g. an overlap
+    /// rejection — and shown at the top of the view until the next
+    /// successful action or edit cancellation.
+    error: Option<String>,
+}
+
+/// Draft state for the session currently being edited. `end` blank means
+/// "still tracking" (`db::edit_session`'s `end: None`), matching how an
+/// open session is represented everywhere else in `db`.
+struct EditingSession {
+    session_id: i64,
+    start: String,
+    end: String,
+    note: String,
 }
 
 /// The application model stores app-specific state used to describe its
@@ -81,6 +116,8 @@ pub struct AppModel {
     new_task_period: db::Period,
     /// `Some` while a manager row is in edit mode.
     editing: Option<EditingTask>,
+    /// `Some` while the session-history view is open, for one task.
+    session_log: Option<SessionLogState>,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -107,6 +144,23 @@ pub enum Message {
     CancelEdit,
     ArchiveTask(i64),
     UnarchiveTask(i64),
+    /// Switch the popup to the session-history view for one task.
+    OpenSessionLog(i64),
+    /// Switch the popup back to the task-management view.
+    BackToTaskManager,
+    SessionFilterFromChanged(String),
+    SessionFilterToChanged(String),
+    NewSessionStartChanged(String),
+    NewSessionEndChanged(String),
+    NewSessionNoteChanged(String),
+    AddSession,
+    StartEditSession(i64),
+    EditSessionStartChanged(String),
+    EditSessionEndChanged(String),
+    EditSessionNoteChanged(String),
+    SaveSessionEdit,
+    CancelSessionEdit,
+    DeleteSession(i64),
 }
 
 impl AppModel {
@@ -188,6 +242,37 @@ impl AppModel {
             rows.push(ManagerRow { task, totals });
         }
         self.manager_rows = rows;
+    }
+
+    /// Re-reads every session for the open session-log's task. No-op if
+    /// the log isn't open or the DB isn't available.
+    fn refresh_session_log(&mut self) {
+        let Some(conn) = self.db.as_ref() else {
+            return;
+        };
+        let Some(state) = self.session_log.as_mut() else {
+            return;
+        };
+        match db::list_sessions_for_task(conn, state.task_id) {
+            Ok(sessions) => state.sessions = sessions,
+            Err(err) => eprintln!(
+                "cosmic-time-tracker: failed to list sessions for task {}: {err}",
+                state.task_id
+            ),
+        }
+    }
+
+    /// `state.sessions` clipped to `[filter_from, filter_to]` by start
+    /// time (inclusive on both ends), blank/unparseable bounds meaning
+    /// "no bound on that end" rather than "show nothing".
+    fn filtered_sessions<'a>(&self, state: &'a SessionLogState) -> Vec<&'a db::Session> {
+        let from = parse_local_date_start(&state.filter_from).unwrap_or(i64::MIN);
+        let to = parse_local_date_end(&state.filter_to).unwrap_or(i64::MAX);
+        state
+            .sessions
+            .iter()
+            .filter(|s| s.start >= from && s.start <= to)
+            .collect()
     }
 
     fn view_row(&self, row: &TaskRow) -> Element<'_, Message> {
@@ -344,6 +429,135 @@ impl AppModel {
                 widget::button::text(archive_label)
                     .on_press(archive_message)
                     .into(),
+                widget::button::text("History")
+                    .on_press(Message::OpenSessionLog(row.task.id))
+                    .into(),
+            ])
+            .spacing(8)
+            .into(),
+        ])
+        .spacing(4)
+        .into()
+    }
+
+    fn view_session_log(&self) -> Element<'_, Message> {
+        let Some(state) = self.session_log.as_ref() else {
+            // Shouldn't be reachable — view_window only picks this view
+            // when session_log is Some — but fall back to something
+            // rather than panicking if it ever is.
+            return widget::text::body("No session log open").into();
+        };
+
+        let mut children: Vec<Element<'_, Message>> = Vec::new();
+
+        children.push(widget::text::title4(format!("History — {}", state.task_name)).into());
+
+        if let Some(error) = &state.error {
+            children.push(widget::text::body(error.clone()).into());
+        }
+
+        children.push(widget::text::caption("Filter by date").into());
+        children.push(
+            widget::row(vec![
+                widget::text_input("From YYYY-MM-DD", state.filter_from.clone())
+                    .on_input(Message::SessionFilterFromChanged)
+                    .into(),
+                widget::text_input("To YYYY-MM-DD", state.filter_to.clone())
+                    .on_input(Message::SessionFilterToChanged)
+                    .into(),
+            ])
+            .spacing(8)
+            .into(),
+        );
+
+        children.push(widget::text::caption("Add a session").into());
+        children.push(
+            widget::text_input("Start: YYYY-MM-DD HH:MM", state.new_start.clone())
+                .on_input(Message::NewSessionStartChanged)
+                .into(),
+        );
+        children.push(
+            widget::text_input("End (blank = still tracking)", state.new_end.clone())
+                .on_input(Message::NewSessionEndChanged)
+                .into(),
+        );
+        children.push(
+            widget::text_input("Note (optional)", state.new_note.clone())
+                .on_input(Message::NewSessionNoteChanged)
+                .into(),
+        );
+        children.push(
+            widget::button::text("Add session")
+                .on_press(Message::AddSession)
+                .into(),
+        );
+
+        children.push(widget::text::caption("Sessions").into());
+        let filtered = self.filtered_sessions(state);
+        if filtered.is_empty() {
+            children.push(widget::text::body("No sessions in range").into());
+        } else {
+            for session in filtered {
+                children.push(self.view_session_row(state, session));
+            }
+        }
+
+        children.push(
+            widget::button::text("Back")
+                .on_press(Message::BackToTaskManager)
+                .into(),
+        );
+
+        widget::scrollable(widget::column(children).padding(12).spacing(12)).into()
+    }
+
+    fn view_session_row(&self, state: &SessionLogState, session: &db::Session) -> Element<'_, Message> {
+        if let Some(editing) = &state.editing {
+            if editing.session_id == session.id {
+                return widget::column(vec![
+                    widget::text_input("Start: YYYY-MM-DD HH:MM", editing.start.clone())
+                        .on_input(Message::EditSessionStartChanged)
+                        .into(),
+                    widget::text_input("End (blank = still tracking)", editing.end.clone())
+                        .on_input(Message::EditSessionEndChanged)
+                        .into(),
+                    widget::text_input("Note (optional)", editing.note.clone())
+                        .on_input(Message::EditSessionNoteChanged)
+                        .into(),
+                    widget::row(vec![
+                        widget::button::text("Save")
+                            .on_press(Message::SaveSessionEdit)
+                            .into(),
+                        widget::button::text("Cancel")
+                            .on_press(Message::CancelSessionEdit)
+                            .into(),
+                    ])
+                    .spacing(8)
+                    .into(),
+                ])
+                .spacing(4)
+                .into();
+            }
+        }
+
+        let end_text = match session.end {
+            Some(end) => format_local_datetime(end),
+            None => "still tracking".to_string(),
+        };
+        let mut line = format!("{} → {end_text}", format_local_datetime(session.start));
+        if let Some(note) = session.note.as_deref().filter(|n| !n.is_empty()) {
+            line.push_str(&format!(" — {note}"));
+        }
+
+        widget::column(vec![
+            widget::text::body(line).into(),
+            widget::row(vec![
+                widget::button::text("Edit")
+                    .on_press(Message::StartEditSession(session.id))
+                    .into(),
+                widget::button::text("Delete")
+                    .on_press(Message::DeleteSession(session.id))
+                    .into(),
             ])
             .spacing(8)
             .into(),
@@ -411,6 +625,7 @@ impl cosmic::Application for AppModel {
             new_task_name: String::new(),
             new_task_period: db::Period::Day,
             editing: None,
+            session_log: None,
         };
         app.refresh_tasks();
 
@@ -446,6 +661,7 @@ impl cosmic::Application for AppModel {
         let content = match self.popup_view {
             PopupView::Tasks => self.view_tasks(),
             PopupView::TaskManager => self.view_task_manager(),
+            PopupView::SessionLog => self.view_session_log(),
         };
         self.core.applet.popup_container(content).into()
     }
@@ -614,6 +830,198 @@ impl cosmic::Application for AppModel {
                 self.refresh_manager_tasks();
                 self.refresh_tasks();
             }
+            Message::OpenSessionLog(task_id) => {
+                let task_name = self
+                    .manager_rows
+                    .iter()
+                    .find(|r| r.task.id == task_id)
+                    .map(|r| r.task.name.clone())
+                    .unwrap_or_default();
+                self.session_log = Some(SessionLogState {
+                    task_id,
+                    task_name,
+                    sessions: Vec::new(),
+                    filter_from: String::new(),
+                    filter_to: String::new(),
+                    new_start: String::new(),
+                    new_end: String::new(),
+                    new_note: String::new(),
+                    editing: None,
+                    error: None,
+                });
+                self.popup_view = PopupView::SessionLog;
+                self.refresh_session_log();
+            }
+            Message::BackToTaskManager => {
+                self.popup_view = PopupView::TaskManager;
+                self.session_log = None;
+                self.refresh_manager_tasks();
+            }
+            Message::SessionFilterFromChanged(value) => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.filter_from = value;
+                }
+            }
+            Message::SessionFilterToChanged(value) => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.filter_to = value;
+                }
+            }
+            Message::NewSessionStartChanged(value) => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.new_start = value;
+                }
+            }
+            Message::NewSessionEndChanged(value) => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.new_end = value;
+                }
+            }
+            Message::NewSessionNoteChanged(value) => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.new_note = value;
+                }
+            }
+            Message::AddSession => {
+                let Some(state) = self.session_log.as_ref() else {
+                    return Task::none();
+                };
+                let task_id = state.task_id;
+                let raw_start = state.new_start.clone();
+                let raw_end = state.new_end.clone();
+                let raw_note = state.new_note.clone();
+
+                match (
+                    parse_local_datetime(&raw_start),
+                    parse_optional_local_datetime(&raw_end),
+                ) {
+                    (Some(start), Some(end)) => {
+                        let note = non_blank(&raw_note);
+                        let result = self
+                            .db
+                            .as_mut()
+                            .map(|conn| db::add_manual_session(conn, task_id, start, end, note.as_deref()));
+                        match result {
+                            Some(Ok(_)) => {
+                                if let Some(state) = self.session_log.as_mut() {
+                                    state.new_start.clear();
+                                    state.new_end.clear();
+                                    state.new_note.clear();
+                                    state.error = None;
+                                }
+                            }
+                            Some(Err(err)) => {
+                                if let Some(state) = self.session_log.as_mut() {
+                                    state.error = Some(err.to_string());
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {
+                        if let Some(state) = self.session_log.as_mut() {
+                            state.error = Some(SESSION_TIME_FORMAT_HINT.to_string());
+                        }
+                    }
+                }
+                self.refresh_session_log();
+                self.refresh_tasks();
+            }
+            Message::StartEditSession(session_id) => {
+                if let Some(state) = self.session_log.as_mut() {
+                    if let Some(session) = state.sessions.iter().find(|s| s.id == session_id) {
+                        state.editing = Some(EditingSession {
+                            session_id,
+                            start: format_local_datetime(session.start),
+                            end: session.end.map(format_local_datetime).unwrap_or_default(),
+                            note: session.note.clone().unwrap_or_default(),
+                        });
+                        state.error = None;
+                    }
+                }
+            }
+            Message::EditSessionStartChanged(value) => {
+                if let Some(editing) = self.session_log.as_mut().and_then(|s| s.editing.as_mut()) {
+                    editing.start = value;
+                }
+            }
+            Message::EditSessionEndChanged(value) => {
+                if let Some(editing) = self.session_log.as_mut().and_then(|s| s.editing.as_mut()) {
+                    editing.end = value;
+                }
+            }
+            Message::EditSessionNoteChanged(value) => {
+                if let Some(editing) = self.session_log.as_mut().and_then(|s| s.editing.as_mut()) {
+                    editing.note = value;
+                }
+            }
+            Message::SaveSessionEdit => {
+                let Some(state) = self.session_log.as_ref() else {
+                    return Task::none();
+                };
+                let Some(editing) = state.editing.as_ref() else {
+                    return Task::none();
+                };
+                let session_id = editing.session_id;
+                let raw_start = editing.start.clone();
+                let raw_end = editing.end.clone();
+                let raw_note = editing.note.clone();
+
+                match (
+                    parse_local_datetime(&raw_start),
+                    parse_optional_local_datetime(&raw_end),
+                ) {
+                    (Some(start), Some(end)) => {
+                        let note = non_blank(&raw_note);
+                        let result = self.db.as_mut().map(|conn| {
+                            db::edit_session(conn, session_id, start, end, note.as_deref())
+                        });
+                        match result {
+                            Some(Ok(())) => {
+                                if let Some(state) = self.session_log.as_mut() {
+                                    state.editing = None;
+                                    state.error = None;
+                                }
+                            }
+                            Some(Err(err)) => {
+                                // Leave the draft in place so the user can
+                                // adjust it and retry — this is the
+                                // "overlap-violation error surfaced in UI"
+                                // requirement from TASKS.md, not a reason
+                                // to discard their edits.
+                                if let Some(state) = self.session_log.as_mut() {
+                                    state.error = Some(err.to_string());
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {
+                        if let Some(state) = self.session_log.as_mut() {
+                            state.error = Some(SESSION_TIME_FORMAT_HINT.to_string());
+                        }
+                    }
+                }
+                self.refresh_session_log();
+                self.refresh_tasks();
+            }
+            Message::CancelSessionEdit => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.editing = None;
+                    state.error = None;
+                }
+            }
+            Message::DeleteSession(session_id) => {
+                if let Some(conn) = self.db.as_ref() {
+                    if let Err(err) = db::delete_session(conn, session_id) {
+                        if let Some(state) = self.session_log.as_mut() {
+                            state.error = Some(err.to_string());
+                        }
+                    }
+                }
+                self.refresh_session_log();
+                self.refresh_tasks();
+            }
         }
         Task::none()
     }
@@ -647,6 +1055,87 @@ fn format_human(total_secs: i64) -> String {
     }
 }
 
+const SESSION_DATETIME_FORMAT: &str = "%Y-%m-%d %H:%M";
+const SESSION_DATE_FORMAT: &str = "%Y-%m-%d";
+const SESSION_TIME_FORMAT_HINT: &str =
+    "Start/End must look like YYYY-MM-DD HH:MM (End can be blank while tracking)";
+
+/// `s.trim()`, or `None` if that's empty — for optional text fields
+/// (session notes) where blank means "not set" rather than "set to the
+/// empty string".
+fn non_blank(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Formats a unix-seconds timestamp as `YYYY-MM-DD HH:MM` in the system's
+/// local timezone, for pre-filling session start/end text inputs.
+fn format_local_datetime(ts: i64) -> String {
+    match jiff::Timestamp::from_second(ts) {
+        Ok(t) => t
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime(SESSION_DATETIME_FORMAT)
+            .to_string(),
+        Err(_) => String::from("(invalid)"),
+    }
+}
+
+/// Parses a `YYYY-MM-DD HH:MM` string (interpreted in the system's local
+/// timezone) into unix seconds. `None` on a blank or unparseable input —
+/// callers that want to treat blank as "no bound"/"still tracking" should
+/// check for that before calling this.
+fn parse_local_datetime(s: &str) -> Option<i64> {
+    let dt = jiff::civil::DateTime::strptime(SESSION_DATETIME_FORMAT, s.trim()).ok()?;
+    let zoned = dt.to_zoned(jiff::tz::TimeZone::system()).ok()?;
+    Some(zoned.timestamp().as_second())
+}
+
+/// Like `parse_local_datetime`, but a blank input is valid and means
+/// "still tracking" (`db::Session::end == None`) rather than "no bound".
+/// Returns `None` (the outer one) only for a non-blank, unparseable
+/// input — the caller can then distinguish "valid, open-ended" from
+/// "invalid, reject the whole form".
+fn parse_optional_local_datetime(s: &str) -> Option<Option<i64>> {
+    if s.trim().is_empty() {
+        Some(None)
+    } else {
+        parse_local_datetime(s).map(Some)
+    }
+}
+
+/// Start of `s` (a `YYYY-MM-DD` string) at local midnight, in unix
+/// seconds. `None` for a blank or unparseable input.
+fn parse_local_date_start(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let date = jiff::civil::Date::strptime(SESSION_DATE_FORMAT, trimmed).ok()?;
+    let zoned = date.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::system()).ok()?;
+    Some(zoned.timestamp().as_second())
+}
+
+/// The last second of `s` (a `YYYY-MM-DD` string), in unix seconds —
+/// i.e. one second before the next local midnight. `None` for a blank or
+/// unparseable input.
+fn parse_local_date_end(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let date = jiff::civil::Date::strptime(SESSION_DATE_FORMAT, trimmed).ok()?;
+    let next_day = date.checked_add(jiff::Span::new().days(1)).ok()?;
+    let zoned = next_day
+        .at(0, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::system())
+        .ok()?;
+    Some(zoned.timestamp().as_second() - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,6 +1157,7 @@ mod tests {
             new_task_name: String::new(),
             new_task_period: db::Period::Day,
             editing: None,
+            session_log: None,
         }
     }
 
@@ -783,5 +1273,214 @@ mod tests {
         assert_eq!(format_human(90), "1m");
         assert_eq!(format_human(3600), "1h 0m");
         assert_eq!(format_human(8100), "2h 15m");
+    }
+
+    #[test]
+    fn local_datetime_round_trips_through_format_and_parse() {
+        let ts = parse_local_datetime("2026-08-05 14:30").expect("parses");
+        assert_eq!(format_local_datetime(ts), "2026-08-05 14:30");
+    }
+
+    #[test]
+    fn parse_local_datetime_rejects_blank_and_garbage() {
+        assert_eq!(parse_local_datetime(""), None);
+        assert_eq!(parse_local_datetime("not a date"), None);
+    }
+
+    #[test]
+    fn parse_optional_local_datetime_blank_means_still_tracking() {
+        assert_eq!(parse_optional_local_datetime(""), Some(None));
+        assert_eq!(parse_optional_local_datetime("   "), Some(None));
+    }
+
+    #[test]
+    fn parse_optional_local_datetime_rejects_garbage_but_not_blank() {
+        assert_eq!(parse_optional_local_datetime("not a date"), None);
+        let expected = parse_local_datetime("2026-08-05 14:30");
+        assert_eq!(
+            parse_optional_local_datetime("2026-08-05 14:30"),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn local_date_end_is_one_second_before_next_days_start() {
+        let start = parse_local_date_start("2026-08-05").unwrap();
+        let end = parse_local_date_end("2026-08-05").unwrap();
+        let next_start = parse_local_date_start("2026-08-06").unwrap();
+        assert_eq!(end, next_start - 1);
+        assert_eq!(end - start, 86399);
+    }
+
+    #[test]
+    fn local_date_bounds_blank_or_garbage_is_none() {
+        assert_eq!(parse_local_date_start(""), None);
+        assert_eq!(parse_local_date_end("nonsense"), None);
+    }
+
+    #[test]
+    fn non_blank_trims_and_maps_empty_to_none() {
+        assert_eq!(non_blank("  hello  "), Some("hello".to_string()));
+        assert_eq!(non_blank("   "), None);
+        assert_eq!(non_blank(""), None);
+    }
+
+    fn add_task_for_session_tests(app: &mut AppModel) -> i64 {
+        app.new_task_name = "Task".to_string();
+        let _ = app.update(Message::AddTask);
+        app.manager_rows[0].task.id
+    }
+
+    fn set_new_session(app: &mut AppModel, start: &str, end: &str) {
+        let state = app.session_log.as_mut().unwrap();
+        state.new_start = start.to_string();
+        state.new_end = end.to_string();
+    }
+
+    #[test]
+    fn session_log_add_edit_delete_flow() {
+        let mut app = test_app();
+        let task_id = add_task_for_session_tests(&mut app);
+
+        let _ = app.update(Message::OpenSessionLog(task_id));
+        assert_eq!(app.popup_view, PopupView::SessionLog);
+        assert_eq!(app.session_log.as_ref().unwrap().task_name, "Task");
+        assert!(app.session_log.as_ref().unwrap().sessions.is_empty());
+
+        set_new_session(&mut app, "2026-08-01 09:00", "2026-08-01 10:00");
+        app.session_log.as_mut().unwrap().new_note = "focus block".to_string();
+        let _ = app.update(Message::AddSession);
+
+        let state = app.session_log.as_ref().unwrap();
+        assert!(state.error.is_none());
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.sessions[0].note.as_deref(), Some("focus block"));
+        assert!(state.new_start.is_empty(), "draft clears after a successful add");
+        let session_id = state.sessions[0].id;
+
+        let _ = app.update(Message::StartEditSession(session_id));
+        assert!(app.session_log.as_ref().unwrap().editing.is_some());
+        let _ = app.update(Message::EditSessionNoteChanged("renamed".to_string()));
+        let _ = app.update(Message::SaveSessionEdit);
+
+        let state = app.session_log.as_ref().unwrap();
+        assert!(state.editing.is_none(), "SaveSessionEdit clears the draft");
+        assert_eq!(state.sessions[0].note.as_deref(), Some("renamed"));
+
+        let _ = app.update(Message::DeleteSession(session_id));
+        assert!(app.session_log.as_ref().unwrap().sessions.is_empty());
+
+        let _ = app.update(Message::BackToTaskManager);
+        assert_eq!(app.popup_view, PopupView::TaskManager);
+        assert!(app.session_log.is_none());
+    }
+
+    #[test]
+    fn add_session_blank_end_means_still_tracking() {
+        let mut app = test_app();
+        let task_id = add_task_for_session_tests(&mut app);
+        let _ = app.update(Message::OpenSessionLog(task_id));
+
+        set_new_session(&mut app, "2026-08-01 09:00", "");
+        let _ = app.update(Message::AddSession);
+
+        let state = app.session_log.as_ref().unwrap();
+        assert!(state.error.is_none());
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.sessions[0].end, None);
+    }
+
+    #[test]
+    fn add_session_rejects_bad_time_format() {
+        let mut app = test_app();
+        let task_id = add_task_for_session_tests(&mut app);
+        let _ = app.update(Message::OpenSessionLog(task_id));
+
+        set_new_session(&mut app, "not a date", "also not a date");
+        let _ = app.update(Message::AddSession);
+
+        let state = app.session_log.as_ref().unwrap();
+        assert!(state.error.is_some());
+        assert!(state.sessions.is_empty());
+    }
+
+    #[test]
+    fn session_edit_overlap_is_surfaced_and_keeps_the_draft() {
+        let mut app = test_app();
+        let task_id = add_task_for_session_tests(&mut app);
+        let _ = app.update(Message::OpenSessionLog(task_id));
+
+        set_new_session(&mut app, "2026-08-01 09:00", "2026-08-01 10:00");
+        let _ = app.update(Message::AddSession);
+        set_new_session(&mut app, "2026-08-01 11:00", "2026-08-01 12:00");
+        let _ = app.update(Message::AddSession);
+
+        let second_id = app.session_log.as_ref().unwrap().sessions[1].id;
+
+        let _ = app.update(Message::StartEditSession(second_id));
+        let _ =
+            app.update(Message::EditSessionStartChanged("2026-08-01 09:30".to_string()));
+        let _ = app.update(Message::SaveSessionEdit);
+
+        let state = app.session_log.as_ref().unwrap();
+        assert!(state.error.is_some(), "overlap should surface an error");
+        assert!(
+            state.editing.is_some(),
+            "the draft should stay open so the user can fix and retry"
+        );
+        // Unchanged in the DB.
+        assert_eq!(
+            state.sessions[1].start,
+            parse_local_datetime("2026-08-01 11:00").unwrap()
+        );
+    }
+
+    #[test]
+    fn cancel_session_edit_discards_draft() {
+        let mut app = test_app();
+        let task_id = add_task_for_session_tests(&mut app);
+        let _ = app.update(Message::OpenSessionLog(task_id));
+
+        set_new_session(&mut app, "2026-08-01 09:00", "2026-08-01 10:00");
+        let _ = app.update(Message::AddSession);
+        let session_id = app.session_log.as_ref().unwrap().sessions[0].id;
+
+        let _ = app.update(Message::StartEditSession(session_id));
+        let _ = app.update(Message::EditSessionNoteChanged("changed".to_string()));
+        let _ = app.update(Message::CancelSessionEdit);
+
+        let state = app.session_log.as_ref().unwrap();
+        assert!(state.editing.is_none());
+        assert_eq!(state.sessions[0].note, None);
+    }
+
+    #[test]
+    fn filtered_sessions_respects_date_range() {
+        let mut app = test_app();
+        let task_id = add_task_for_session_tests(&mut app);
+        let _ = app.update(Message::OpenSessionLog(task_id));
+
+        for (start, end) in [
+            ("2026-08-01 09:00", "2026-08-01 10:00"),
+            ("2026-08-03 09:00", "2026-08-03 10:00"),
+            ("2026-08-05 09:00", "2026-08-05 10:00"),
+        ] {
+            set_new_session(&mut app, start, end);
+            let _ = app.update(Message::AddSession);
+        }
+
+        {
+            let state = app.session_log.as_mut().unwrap();
+            state.filter_from = "2026-08-02".to_string();
+            state.filter_to = "2026-08-04".to_string();
+        }
+
+        let state = app.session_log.as_ref().unwrap();
+        let filtered = app.filtered_sessions(state);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(
+            filtered[0].start,
+            parse_local_datetime("2026-08-03 09:00").unwrap()
+        );
     }
 }

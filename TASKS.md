@@ -6,14 +6,18 @@ decisions change instead of re-deriving them from chat history.
 
 ## Picking back up — as of 2026-08-05
 
-Phases 0-2 are committed (see git log). Phase 3 (main panel UX) went
-through a real-panel regression and a fix — see "Known bug, fixed" below
-— and both the base Phase 3 work and the fix are **committed and
-user-confirmed working live** (task list renders; "More"/"Back" switch
-the popup's view in place, no second window). Phase 4 (task-management
-view: add/edit/archive tasks, totals across all periods) is code-complete
-on top of that, not yet committed or live-verified — see "Phase 4 state"
-below.
+Phases 0-3 are committed (see git log) — Phase 3 including the "second
+window doesn't render in an applet" bug and its fix (see "Known bug,
+fixed" below), both **user-confirmed working live**. Phase 4
+(task-management view: add/edit/archive tasks, totals across all
+periods) is committed; the user said "Good job!" and moved on to Phase 5
+without explicitly saying they'd re-tested add/edit/archive/unarchive in
+the live panel themselves — treat Phase 4 as *probably* fine but not
+to the same confirmed-live standard as Phase 3, if something in its
+neighborhood ever misbehaves. Phase 5 (session log: view/edit/delete/
+backfill a task's full session history, date-range filterable) is
+code-complete on top of that, not yet committed or live-verified — see
+"Phase 5 state" below.
 
 ### Known bug, fixed: don't open a second top-level window from the applet
 
@@ -105,20 +109,75 @@ Built on top of the fixed `PopupView::TaskManager` view:
   passing; `cargo build`/`--release`/`test` clean;
   `timeout 4 ./target/release/cosmic-time-tracker` runs standalone with no
   panic/stderr output. Reinstalled to `~/.local/bin/cosmic-time-tracker`.
-- **Not yet verified live.** Given the Phase 3 "More" scare, treat this
-  one for real before trusting it: open the panel, click More, add a
-  task, confirm it appears both in the manager list (with all-period
-  totals) and back in the task list after Back, edit it, archive it
-  (confirm it disappears from the task list but stays in the manager
-  list marked "(archived)"), unarchive it.
+- Not explicitly re-verified live by the user (see note above) — if
+  add/edit/archive/unarchive ever seem to misbehave in the panel, check
+  this phase first before assuming Phase 5 broke it.
+
+### Phase 5 state
+
+Reached from the task manager: each `ManagerRow` got a third button,
+"History" → `Message::OpenSessionLog(task_id)`, switching the popup to a
+new `PopupView::SessionLog`. "Back" from there returns to the task
+manager (`BackToTaskManager`), not the task list.
+
+- `SessionLogState` (in `app.rs`): the task's full unfiltered session
+  list (`db::list_sessions_for_task`, refreshed by
+  `refresh_session_log()` after every add/edit/delete), a date-range
+  filter (`filter_from`/`filter_to`, raw `YYYY-MM-DD` text, applied at
+  render time by `filtered_sessions()` — blank/unparseable bounds mean
+  "no bound on that end," not "show nothing"), an add-session draft, an
+  optional in-place edit draft (`EditingSession`), and a `error:
+  Option<String>` shown at the top of the view for the last failed
+  add/edit/delete.
+- Time fields are plain `YYYY-MM-DD HH:MM` text inputs, parsed/formatted
+  in the system's local timezone via `jiff`'s `strptime`/`strftime`
+  (`parse_local_datetime`/`format_local_datetime` in `app.rs`) — chosen
+  over `Zoned`'s `Display`/`FromStr` round trip (which embeds a full
+  offset+IANA-zone suffix) because a human is meant to type these by
+  hand. A **blank End field is valid and means "still tracking"**
+  (`parse_optional_local_datetime`, mirrors `db::Session.end: Option<i64>`
+  everywhere else) — not an error, not "same as now."
+  `SESSION_TIME_FORMAT_HINT` is the error text shown for anything else
+  unparseable.
+- Add a session: `Message::AddSession` → `db::add_manual_session`. Edit a
+  session: `Message::StartEditSession` swaps that row for an inline form
+  (same field set), `SaveSessionEdit` → `db::edit_session`. **Overlap
+  rejection surfaces `err.to_string()` in `state.error` and *deliberately
+  leaves the edit draft open*** (doesn't clear `state.editing`) so the
+  user can adjust and retry in place — this is the literal "inline edit
+  of start/end with overlap-violation error surfaced in UI" line from
+  the plan, not a generic error path. `CancelSessionEdit` discards the
+  draft. `Message::DeleteSession` → `db::delete_session`.
+- `edit_session`/`add_manual_session`/`delete_session`/
+  `list_sessions_for_task`/`Session` all got their first callers here.
+- Popup content is wrapped in `widget::scrollable` for this view only (a
+  task's full history can grow arbitrarily long) — the Tasks/TaskManager
+  views weren't touched, to keep this change scoped to new code rather
+  than risking the already-confirmed-working views.
+- New tests (13): datetime/date helper round-trips and edge cases
+  (blank/garbage handling, the "blank End means still tracking"
+  three-way outcome, date-range bound arithmetic), plus `test_app()`-
+  driven flows for add/edit/delete, blank-end-is-valid,
+  bad-format-is-rejected, **overlap-keeps-the-draft-open**, cancel, and
+  the date-range filter. 39 unit tests total, all passing;
+  `cargo build`/`--release`/`test` clean; standalone binary runs with no
+  panic. Reinstalled to `~/.local/bin/cosmic-time-tracker`.
+- **Not yet verified live.** Check for real in the panel: History from a
+  task, add a session with a real start/end, confirm it shows in the
+  list; add one with a blank End and confirm it says "still tracking";
+  edit a session to overlap another *same-task* session and confirm the
+  error text appears **and the edit form stays open** rather than
+  reverting; delete a session; set a date-range filter and confirm
+  sessions outside it disappear from the list (but aren't deleted —
+  clear the filter and confirm they're back).
 
 Loose end, not urgent: `sudo dnf install wayland-devel libxkbcommon-devel
 mesa-libEGL-devel fontconfig-devel freetype-devel expat-devel` so future
 builds don't need `scripts/setup-dev-sysroot.sh`'s no-sudo workaround.
 
-Next: **Phase 5 — Session log / manual editing**. This is where
-`edit_session`/`delete_session`/`add_manual_session`/
-`list_sessions_for_task` first get callers.
+Next: **Phase 6 — Settings**. `week_start` (currently the hardcoded
+`WEEK_START` const in `app.rs`) moves into the `settings` table, and
+`WeekStart::Sunday` finally gets a caller.
 
 ## Finalized design decisions
 
@@ -273,10 +332,14 @@ WHERE task_id = ?1 AND id != ?2
       of `db::Period::ALL`)
 
 ### Phase 5 — Session log / manual editing
-- [ ] List sessions for a task, filterable by date range
-- [ ] Inline edit of start/end with overlap-violation error surfaced in UI
-- [ ] Delete session
-- [ ] Add manual session (backfill)
+- [x] List sessions for a task, filterable by date range
+      (`PopupView::SessionLog`, `filtered_sessions()`)
+- [x] Inline edit of start/end with overlap-violation error surfaced in UI
+      (`StartEditSession`/`SaveSessionEdit` — error keeps the draft open,
+      see "Phase 5 state")
+- [x] Delete session (`Message::DeleteSession`)
+- [x] Add manual session (backfill) (`Message::AddSession`; blank End =
+      still tracking)
 
 ### Phase 6 — Settings
 - [ ] `week_start` (Mon/Sun) stored in `settings` table
