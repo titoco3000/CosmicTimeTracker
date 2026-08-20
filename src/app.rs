@@ -84,7 +84,14 @@ struct SessionLogState {
     /// rejection — and shown at the top of the view until the next
     /// successful action or edit cancellation.
     error: Option<String>,
+    /// 0-indexed page into `filtered_sessions`, `SESSIONS_PER_PAGE` rows
+    /// each. Reset to 0 whenever the filtered set changes shape (new
+    /// filter, add, delete).
+    page: usize,
 }
+
+/// Rows shown per page in the session-history list.
+const SESSIONS_PER_PAGE: usize = 10;
 
 /// Draft state for the session currently being edited. `end` blank means
 /// "still tracking" (`db::edit_session`'s `end: None`), matching how an
@@ -114,6 +121,9 @@ pub struct AppModel {
     /// Draft fields for the "add a task" form.
     new_task_name: String,
     new_task_period: db::Period,
+    /// Whether the "add a task" form is expanded (vs. just a "New task"
+    /// button).
+    new_task_expanded: bool,
     /// `Some` while a manager row is in edit mode.
     editing: Option<EditingTask>,
     /// `Some` while the session-history view is open, for one task.
@@ -134,6 +144,11 @@ pub enum Message {
     OpenTaskManager,
     /// Switch the popup back to the task list.
     BackToTasks,
+    /// Toggles the "add a task" form between collapsed (just a button) and
+    /// expanded (name field, period picker, add button). Also clears the
+    /// draft when collapsing, whether that's from the "New task" toggle
+    /// button or a "Cancel".
+    ToggleNewTaskForm,
     NewTaskNameChanged(String),
     NewTaskPeriodSelected(db::Period),
     AddTask,
@@ -150,6 +165,8 @@ pub enum Message {
     BackToTaskManager,
     SessionFilterFromChanged(String),
     SessionFilterToChanged(String),
+    SessionPagePrev,
+    SessionPageNext,
     NewSessionStartChanged(String),
     NewSessionEndChanged(String),
     NewSessionNoteChanged(String),
@@ -294,19 +311,23 @@ impl AppModel {
         ));
 
         let toggle_button = if row.open_since.is_some() {
-            widget::button::destructive("Stop")
+            widget::button::icon(widget::icon::from_name("media-playback-stop-symbolic"))
+                .class(cosmic::theme::Button::Destructive)
         } else {
-            widget::button::suggested("Start")
+            widget::button::icon(widget::icon::from_name("media-playback-start-symbolic"))
+                .class(cosmic::theme::Button::Suggested)
         }
         .on_press(Message::ToggleTracking(row.task.id));
 
-        widget::column(vec![
-            name.into(),
-            timer,
-            total_line.into(),
+        widget::row(vec![
+            widget::column(vec![name.into(), timer, total_line.into()])
+                .spacing(4)
+                .width(cosmic::iced::Length::Fill)
+                .into(),
             toggle_button.into(),
         ])
-        .spacing(4)
+        .spacing(8)
+        .align_y(cosmic::iced::Alignment::Center)
         .into()
     }
 
@@ -345,21 +366,38 @@ impl AppModel {
 
         children.push(widget::text::title4("Task management").into());
 
-        children.push(
-            widget::text_input("Task name", self.new_task_name.clone())
-                .on_input(Message::NewTaskNameChanged)
-                .on_submit(|_| Message::AddTask)
+        if self.new_task_expanded {
+            children.push(
+                widget::text_input("Task name", self.new_task_name.clone())
+                    .on_input(Message::NewTaskNameChanged)
+                    .on_submit(|_| Message::AddTask)
+                    .into(),
+            );
+            children.push(period_selector(
+                self.new_task_period,
+                Message::NewTaskPeriodSelected,
+            ));
+            let name_is_blank = self.new_task_name.trim().is_empty();
+            children.push(
+                widget::row(vec![
+                    widget::button::suggested("Add task")
+                        .on_press_maybe((!name_is_blank).then_some(Message::AddTask))
+                        .into(),
+                    widget::button::standard("Cancel")
+                        .on_press(Message::ToggleNewTaskForm)
+                        .into(),
+                ])
+                .spacing(8)
                 .into(),
-        );
-        children.push(period_selector(
-            self.new_task_period,
-            Message::NewTaskPeriodSelected,
-        ));
-        children.push(
-            widget::button::suggested("Add task")
-                .on_press(Message::AddTask)
-                .into(),
-        );
+            );
+        } else {
+            children.push(
+                widget::button::standard("New task")
+                    .leading_icon(widget::icon::from_name("list-add-symbolic"))
+                    .on_press(Message::ToggleNewTaskForm)
+                    .into(),
+            );
+        }
 
         children.push(widget::divider::horizontal::default().into());
         children.push(widget::text::caption("Tasks").into());
@@ -415,13 +453,26 @@ impl AppModel {
             row.task.name.clone()
         };
 
-        let totals_line = widget::text::caption(
-            row.totals
-                .iter()
-                .map(|(period, secs)| format!("{}: {}", period.short_label(), format_human(*secs)))
-                .collect::<Vec<_>>()
-                .join(" · "),
-        );
+        // One line per period, but skip a period whose total is the same as
+        // the period above it — e.g. a task started today with no earlier
+        // sessions has the same total for Day/Week/Month/etc, so only the
+        // first (Day) is worth showing.
+        let mut totals_lines: Vec<Element<'_, Message>> = Vec::new();
+        let mut prev_secs: Option<i64> = None;
+        for (period, secs) in &row.totals {
+            if prev_secs != Some(*secs) {
+                totals_lines.push(
+                    widget::text::caption(format!(
+                        "{}: {}",
+                        period.short_label(),
+                        format_human(*secs)
+                    ))
+                    .into(),
+                );
+            }
+            prev_secs = Some(*secs);
+        }
+        let totals_column = widget::column(totals_lines).spacing(2);
 
         let archive_button = if row.task.archived {
             widget::button::standard("Unarchive").on_press(Message::UnarchiveTask(row.task.id))
@@ -431,7 +482,7 @@ impl AppModel {
 
         widget::column(vec![
             widget::text::body(title).into(),
-            totals_line.into(),
+            totals_column.into(),
             widget::row(vec![
                 widget::button::standard("Edit")
                     .on_press(Message::StartEditTask(row.task.id))
@@ -507,11 +558,35 @@ impl AppModel {
         if filtered.is_empty() {
             children.push(widget::text::body("No sessions in range").into());
         } else {
-            for (i, session) in filtered.into_iter().enumerate() {
+            let total_pages = filtered.len().div_ceil(SESSIONS_PER_PAGE).max(1);
+            let page = state.page.min(total_pages - 1);
+            let start = page * SESSIONS_PER_PAGE;
+            let page_rows = &filtered[start..(start + SESSIONS_PER_PAGE).min(filtered.len())];
+
+            for (i, session) in page_rows.iter().enumerate() {
                 if i > 0 {
                     children.push(widget::divider::horizontal::light().into());
                 }
                 children.push(self.view_session_row(state, session));
+            }
+
+            if total_pages > 1 {
+                children.push(
+                    widget::row(vec![
+                        widget::button::standard("<")
+                            .on_press_maybe((page > 0).then_some(Message::SessionPagePrev))
+                            .into(),
+                        widget::text::body(format!("{}", page + 1)).into(),
+                        widget::button::standard(">")
+                            .on_press_maybe(
+                                (page + 1 < total_pages).then_some(Message::SessionPageNext),
+                            )
+                            .into(),
+                    ])
+                    .spacing(8)
+                    .align_y(cosmic::iced::Alignment::Center)
+                    .into(),
+                );
             }
         }
 
@@ -581,38 +656,18 @@ impl AppModel {
     }
 }
 
-/// A 3-then-2 grid of buttons, one per `db::Period`, for picking a task's
-/// `main_metric`. Split across two rows rather than one — five buttons in
-/// a single row don't fit the popup's width without "All" wrapping onto
-/// its own line mid-word. The selected period is a `suggested` (accent)
-/// button; the rest are `standard`.
+/// A dropdown for picking a task's `main_metric`, one entry per
+/// `db::Period`.
 fn period_selector(
     selected: db::Period,
-    on_select: impl Fn(db::Period) -> Message + Copy + 'static,
+    on_select: impl Fn(db::Period) -> Message + Copy + Send + Sync + 'static,
 ) -> Element<'static, Message> {
-    let button = move |period: db::Period| -> Element<'static, Message> {
-        let label = period.short_label();
-        let button = if period == selected {
-            widget::button::suggested(label)
-        } else {
-            widget::button::standard(label)
-        };
-        button.on_press(on_select(period)).into()
-    };
+    let labels: Vec<&'static str> = db::Period::ALL.iter().map(|p| p.short_label()).collect();
+    let selected_index = db::Period::ALL.iter().position(|p| *p == selected);
 
-    widget::column(vec![
-        widget::row(vec![
-            button(db::Period::Day),
-            button(db::Period::Week),
-            button(db::Period::Month),
-        ])
-        .spacing(4)
-        .into(),
-        widget::row(vec![button(db::Period::Year), button(db::Period::AllTime)])
-            .spacing(4)
-            .into(),
-    ])
-    .spacing(4)
+    widget::dropdown(labels, selected_index, move |index| {
+        on_select(db::Period::ALL[index])
+    })
     .into()
 }
 
@@ -650,6 +705,7 @@ impl cosmic::Application for AppModel {
             manager_rows: Vec::new(),
             new_task_name: String::new(),
             new_task_period: db::Period::Day,
+            new_task_expanded: false,
             editing: None,
             session_log: None,
         };
@@ -760,6 +816,7 @@ impl cosmic::Application for AppModel {
                 self.popup_view = PopupView::TaskManager;
                 self.new_task_name.clear();
                 self.new_task_period = db::Period::Day;
+                self.new_task_expanded = false;
                 self.editing = None;
                 self.refresh_manager_tasks();
             }
@@ -767,6 +824,13 @@ impl cosmic::Application for AppModel {
                 self.popup_view = PopupView::Tasks;
                 self.editing = None;
                 self.refresh_tasks();
+            }
+            Message::ToggleNewTaskForm => {
+                self.new_task_expanded = !self.new_task_expanded;
+                if !self.new_task_expanded {
+                    self.new_task_name.clear();
+                    self.new_task_period = db::Period::Day;
+                }
             }
             Message::NewTaskNameChanged(name) => {
                 self.new_task_name = name;
@@ -782,6 +846,7 @@ impl cosmic::Application for AppModel {
                             Ok(_) => {
                                 self.new_task_name.clear();
                                 self.new_task_period = db::Period::Day;
+                                self.new_task_expanded = false;
                             }
                             Err(err) => {
                                 eprintln!("cosmic-time-tracker: failed to create task: {err}");
@@ -874,6 +939,7 @@ impl cosmic::Application for AppModel {
                     new_note: String::new(),
                     editing: None,
                     error: None,
+                    page: 0,
                 });
                 self.popup_view = PopupView::SessionLog;
                 self.refresh_session_log();
@@ -886,11 +952,23 @@ impl cosmic::Application for AppModel {
             Message::SessionFilterFromChanged(value) => {
                 if let Some(state) = self.session_log.as_mut() {
                     state.filter_from = value;
+                    state.page = 0;
                 }
             }
             Message::SessionFilterToChanged(value) => {
                 if let Some(state) = self.session_log.as_mut() {
                     state.filter_to = value;
+                    state.page = 0;
+                }
+            }
+            Message::SessionPagePrev => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.page = state.page.saturating_sub(1);
+                }
+            }
+            Message::SessionPageNext => {
+                if let Some(state) = self.session_log.as_mut() {
+                    state.page = state.page.saturating_add(1);
                 }
             }
             Message::NewSessionStartChanged(value) => {
@@ -1182,6 +1260,7 @@ mod tests {
             manager_rows: Vec::new(),
             new_task_name: String::new(),
             new_task_period: db::Period::Day,
+            new_task_expanded: false,
             editing: None,
             session_log: None,
         }
@@ -1441,7 +1520,15 @@ mod tests {
         set_new_session(&mut app, "2026-08-01 11:00", "2026-08-01 12:00");
         let _ = app.update(Message::AddSession);
 
-        let second_id = app.session_log.as_ref().unwrap().sessions[1].id;
+        let second_id = app
+            .session_log
+            .as_ref()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| s.start == parse_local_datetime("2026-08-01 11:00").unwrap())
+            .unwrap()
+            .id;
 
         let _ = app.update(Message::StartEditSession(second_id));
         let _ =
@@ -1455,10 +1542,10 @@ mod tests {
             "the draft should stay open so the user can fix and retry"
         );
         // Unchanged in the DB.
-        assert_eq!(
-            state.sessions[1].start,
-            parse_local_datetime("2026-08-01 11:00").unwrap()
-        );
+        assert!(state
+            .sessions
+            .iter()
+            .any(|s| s.start == parse_local_datetime("2026-08-01 11:00").unwrap()));
     }
 
     #[test]

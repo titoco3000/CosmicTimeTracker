@@ -142,7 +142,7 @@ pub fn open_session_start(conn: &Connection, task_id: i64) -> Result<Option<i64>
 pub fn list_sessions_for_task(conn: &Connection, task_id: i64) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(
         "SELECT id, task_id, start, end, note FROM sessions \
-         WHERE task_id = ?1 ORDER BY start",
+         WHERE task_id = ?1 ORDER BY start DESC",
     )?;
     let rows = stmt.query_map(params![task_id], |row| {
         Ok(Session {
