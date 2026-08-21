@@ -2,7 +2,7 @@
 Name=Cosmic Time Tracker
 Comment=Track time spent on tasks
 Type=Application
-Icon=com.20dash.CosmicAppletTimeTracker
+Icon=io.github.titoco3000.CosmicTimeTracker
 Exec=cosmic-time-tracker
 Terminal=false
 StartupNotify=true

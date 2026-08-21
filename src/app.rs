@@ -677,7 +677,7 @@ impl cosmic::Application for AppModel {
     type Message = Message;
 
     /// Unique identifier in RDNN (reverse domain name notation) format.
-    const APP_ID: &'static str = "com.20dash.CosmicAppletTimeTracker";
+    const APP_ID: &'static str = "io.github.titoco3000.CosmicTimeTracker";
 
     fn core(&self) -> &cosmic::Core {
         &self.core

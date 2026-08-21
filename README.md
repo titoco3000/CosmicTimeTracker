@@ -28,8 +28,8 @@ cargo build --release
 The applet is a `cosmic-panel` plugin, not a standalone app — to try it:
 
 1. `install -Dm0755 target/release/cosmic-time-tracker ~/.local/bin/cosmic-time-tracker`
-2. `install -Dm0644 resources/app.desktop ~/.local/share/applications/com.20dash.CosmicAppletTimeTracker.desktop`
-3. `install -Dm0644 resources/icon.svg ~/.local/share/icons/hicolor/scalable/apps/com.20dash.CosmicAppletTimeTracker.svg`
+2. `install -Dm0644 resources/app.desktop ~/.local/share/applications/io.github.titoco3000.CosmicTimeTracker.desktop`
+3. `install -Dm0644 resources/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.titoco3000.CosmicTimeTracker.svg`
 4. In COSMIC Settings → Panel → Configure panel applets, add "Cosmic Time Tracker".
 
 For quick iteration without touching your live panel, you can also just run
