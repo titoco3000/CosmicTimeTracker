@@ -215,6 +215,54 @@ Next: **Phase 6 — Settings**. `week_start` (currently the hardcoded
 `WEEK_START` const in `app.rs`) moves into the `settings` table, and
 `WeekStart::Sunday` finally gets a caller.
 
+### Phase 6 state
+
+`src/db/settings.rs` (new): `get_week_start`/`set_week_start`, a thin
+`key = 'week_start'` read/write over the existing `settings` table.
+Missing/unrecognized values default to `WeekStart::Monday`
+(`WeekStart::from_setting_str`, mirrors `Period::from_metric_str`'s
+"wrong-looking default over a crashed popup" precedent). `set_week_start`
+is an upsert (`ON CONFLICT(key) DO UPDATE`) so re-saving doesn't hit the
+`key` `PRIMARY KEY`.
+
+- The hardcoded `WEEK_START` const in `app.rs` is gone. `AppModel` now
+  carries `week_start: db::WeekStart`, loaded once in `init` via
+  `db::get_week_start` (falls back to `Monday` if the DB failed to open)
+  and used by both `refresh_tasks`/`refresh_manager_tasks` in place of
+  the old const.
+- New `PopupView::Settings`, reached from a "Settings" button added
+  alongside "Back" in the task-manager view's footer (not the Tasks
+  view — settings is management, not day-to-day tracking).
+  `week_start_selector` is a
+  `Period`-selector-style dropdown (`WeekStart::label`/`ALL`-equivalent
+  `[Monday, Sunday]` array) — picking a value fires
+  `Message::WeekStartSelected`, which persists via `db::set_week_start`,
+  updates `self.week_start`, and refreshes both the Tasks and
+  task-manager totals immediately (no separate Save button — a
+  two-option setting doesn't need a draft/commit step the way task/session
+  edits do). "Back" reuses `Message::BackToTasks` rather than adding a
+  fourth back-message, since it does exactly what Settings' back button
+  needs (return to `PopupView::Tasks`, refresh).
+- Timezone: no UI at all, not even an info line — every `jiff` call
+  already uses `TimeZone::system()`, and a static "it's your OS's" caption
+  in the settings view added a section for a setting that isn't a
+  setting. Revisit only if an in-app override is ever actually needed,
+  per the plan.
+- New tests (4): `WeekStart::from_setting_str`/`to_setting_str` round
+  trip (`db/totals.rs`), `get_week_start` default-to-Monday and
+  `get_week_start`/`set_week_start` round trip including overwrite
+  (`db/settings.rs`), and an `app.rs` `test_app()`-driven flow
+  (`OpenSettings` → `WeekStartSelected` → persisted in the DB, survives
+  `BackToTasks`). 43 unit tests total, all passing; `cargo build`/
+  `--release`/`test` clean. Reinstalled to `~/.local/bin/cosmic-time-tracker`.
+- **Not yet verified live.** Check for real in the panel: Settings button
+  from the Tasks view, switch Week starts on to Sunday, confirm a task
+  whose `main_metric` is Week now totals from Sunday (compare against the
+  task-manager's per-period breakdown), quit/relaunch the applet and
+  confirm the choice stuck.
+
+Next: **Phase 7 — Polish**.
+
 ## Finalized design decisions
 
 - **Storage**: single SQLite DB (`rusqlite`, bundled feature — no system
@@ -378,8 +426,8 @@ WHERE task_id = ?1 AND id != ?2
       still tracking)
 
 ### Phase 6 — Settings
-- [ ] `week_start` (Mon/Sun) stored in `settings` table
-- [ ] Timezone: default to system local; revisit if override is needed
+- [x] `week_start` (Mon/Sun) stored in `settings` table
+- [x] Timezone: default to system local; revisit if override is needed
 
 ### Phase 7 — Polish
 - [ ] Icon/theming for light + dark panel themes

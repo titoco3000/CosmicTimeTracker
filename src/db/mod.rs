@@ -5,11 +5,13 @@
 //! per-task overlap enforcement).
 
 mod sessions;
+mod settings;
 mod tasks;
 mod totals;
 
 pub use sessions::{Session, add_manual_session, delete_session, edit_session,
                     list_sessions_for_task, open_session_start, start_tracking, stop_tracking};
+pub use settings::{get_week_start, set_week_start};
 pub use tasks::{Task, archive_task, create_task, edit_task, list_tasks};
 pub use totals::{Period, WeekStart, period_bounds, total_for_task};
 

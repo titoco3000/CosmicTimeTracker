@@ -81,6 +81,35 @@ pub enum WeekStart {
     Sunday,
 }
 
+impl WeekStart {
+    /// Parses a `settings.value` column value. Unrecognized/missing
+    /// values fall back to `Monday`, matching `Period::from_metric_str`'s
+    /// "wrong-looking default over a crashed popup" precedent.
+    pub fn from_setting_str(s: &str) -> WeekStart {
+        match s {
+            "sunday" => WeekStart::Sunday,
+            _ => WeekStart::Monday,
+        }
+    }
+
+    /// The canonical `settings.value` column value — the inverse of
+    /// `from_setting_str`.
+    pub fn to_setting_str(self) -> &'static str {
+        match self {
+            WeekStart::Monday => "monday",
+            WeekStart::Sunday => "sunday",
+        }
+    }
+
+    /// Human-readable label for the settings-view picker.
+    pub fn label(self) -> &'static str {
+        match self {
+            WeekStart::Monday => "Monday",
+            WeekStart::Sunday => "Sunday",
+        }
+    }
+}
+
 /// Days to go back from `cur` to reach the most recent `target` weekday
 /// (0 if `cur == target`).
 fn days_since(cur: Weekday, target: Weekday) -> i64 {
@@ -283,6 +312,18 @@ mod tests {
         for period in Period::ALL {
             assert_eq!(Period::from_metric_str(period.to_metric_str()), period);
         }
+    }
+
+    #[test]
+    fn week_start_round_trips_through_setting_str() {
+        for week_start in [WeekStart::Monday, WeekStart::Sunday] {
+            assert_eq!(
+                WeekStart::from_setting_str(week_start.to_setting_str()),
+                week_start
+            );
+        }
+        // Unrecognized/missing values fall back to Monday.
+        assert_eq!(WeekStart::from_setting_str("bogus"), WeekStart::Monday);
     }
 
     #[test]

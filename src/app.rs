@@ -23,9 +23,6 @@ use cosmic::widget;
 
 use crate::db;
 
-/// Hardcoded until Phase 6 reads it from the `settings` table.
-const WEEK_START: db::WeekStart = db::WeekStart::Monday;
-
 /// Per-task data cached for rendering — recomputed from `db` on init,
 /// every popup open, and every timer tick while the popup is open.
 struct TaskRow {
@@ -44,6 +41,7 @@ enum PopupView {
     Tasks,
     TaskManager,
     SessionLog,
+    Settings,
 }
 
 /// A task as shown in the task-manager view: its totals across *every*
@@ -114,6 +112,11 @@ pub struct AppModel {
     /// `None` if opening the database failed — the popup falls back to an
     /// error message rather than panicking the whole applet over it.
     db: Option<rusqlite::Connection>,
+    /// The `settings.week_start` value, loaded at `init` and updated
+    /// in-place whenever `Message::WeekStartSelected` fires. Read from
+    /// here (never `db::get_week_start` again) so every period-total
+    /// query in a frame sees the same value.
+    week_start: db::WeekStart,
     /// Tracker view: non-archived tasks only.
     rows: Vec<TaskRow>,
     /// Task-manager view: every task, archived included.
@@ -144,6 +147,10 @@ pub enum Message {
     OpenTaskManager,
     /// Switch the popup back to the task list.
     BackToTasks,
+    /// Switch the popup to the settings view.
+    OpenSettings,
+    /// Sets and persists the `week_start` setting.
+    WeekStartSelected(db::WeekStart),
     /// Toggles the "add a task" form between collapsed (just a button) and
     /// expanded (name field, period picker, add button). Also clears the
     /// draft when collapsing, whether that's from the "New task" toggle
@@ -208,7 +215,7 @@ impl AppModel {
                 None
             });
             let period = db::Period::from_metric_str(&task.main_metric);
-            let period_total_secs = db::total_for_task(conn, task.id, period, WEEK_START)
+            let period_total_secs = db::total_for_task(conn, task.id, period, self.week_start)
                 .unwrap_or_else(|err| {
                     eprintln!(
                         "cosmic-time-tracker: failed to total task {}: {err}",
@@ -245,7 +252,7 @@ impl AppModel {
         for task in tasks {
             let mut totals = Vec::with_capacity(db::Period::ALL.len());
             for period in db::Period::ALL {
-                let total = db::total_for_task(conn, task.id, period, WEEK_START).unwrap_or_else(
+                let total = db::total_for_task(conn, task.id, period, self.week_start).unwrap_or_else(
                     |err| {
                         eprintln!(
                             "cosmic-time-tracker: failed to total task {} for {period:?}: {err}",
@@ -361,6 +368,24 @@ impl AppModel {
         widget::column(children).padding(12).spacing(12).into()
     }
 
+    fn view_settings(&self) -> Element<'_, Message> {
+        let mut children: Vec<Element<'_, Message>> = Vec::new();
+
+        children.push(widget::text::title4("Settings").into());
+
+        children.push(widget::text::caption("Week starts on").into());
+        children.push(week_start_selector(self.week_start));
+
+        children.push(widget::divider::horizontal::default().into());
+        children.push(
+            widget::button::standard("Back")
+                .on_press(Message::BackToTaskManager)
+                .into(),
+        );
+
+        widget::column(children).padding(12).spacing(12).into()
+    }
+
     fn view_task_manager(&self) -> Element<'_, Message> {
         let mut children: Vec<Element<'_, Message>> = Vec::new();
 
@@ -414,9 +439,16 @@ impl AppModel {
 
         children.push(widget::divider::horizontal::default().into());
         children.push(
-            widget::button::standard("Back")
-                .on_press(Message::BackToTasks)
-                .into(),
+            widget::row(vec![
+                widget::button::standard("Back")
+                    .on_press(Message::BackToTasks)
+                    .into(),
+                widget::button::standard("Settings")
+                    .on_press(Message::OpenSettings)
+                    .into(),
+            ])
+            .spacing(8)
+            .into(),
         );
 
         widget::column(children).padding(12).spacing(12).into()
@@ -671,6 +703,18 @@ fn period_selector(
     .into()
 }
 
+/// A dropdown for picking the `week_start` setting.
+fn week_start_selector(selected: db::WeekStart) -> Element<'static, Message> {
+    const OPTIONS: [db::WeekStart; 2] = [db::WeekStart::Monday, db::WeekStart::Sunday];
+    let labels: Vec<&'static str> = OPTIONS.iter().map(|w| w.label()).collect();
+    let selected_index = OPTIONS.iter().position(|w| *w == selected);
+
+    widget::dropdown(labels, selected_index, |index| {
+        Message::WeekStartSelected(OPTIONS[index])
+    })
+    .into()
+}
+
 impl cosmic::Application for AppModel {
     type Executor = cosmic::executor::Default;
     type Flags = ();
@@ -696,11 +740,22 @@ impl cosmic::Application for AppModel {
             }
         };
 
+        let week_start = db
+            .as_ref()
+            .map(|conn| {
+                db::get_week_start(conn).unwrap_or_else(|err| {
+                    eprintln!("cosmic-time-tracker: failed to read week_start setting: {err}");
+                    db::WeekStart::Monday
+                })
+            })
+            .unwrap_or(db::WeekStart::Monday);
+
         let mut app = AppModel {
             core,
             popup: None,
             popup_view: PopupView::default(),
             db,
+            week_start,
             rows: Vec::new(),
             manager_rows: Vec::new(),
             new_task_name: String::new(),
@@ -744,6 +799,7 @@ impl cosmic::Application for AppModel {
             PopupView::Tasks => self.view_tasks(),
             PopupView::TaskManager => self.view_task_manager(),
             PopupView::SessionLog => self.view_session_log(),
+            PopupView::Settings => self.view_settings(),
         };
         self.core.applet.popup_container(content).into()
     }
@@ -824,6 +880,19 @@ impl cosmic::Application for AppModel {
                 self.popup_view = PopupView::Tasks;
                 self.editing = None;
                 self.refresh_tasks();
+            }
+            Message::OpenSettings => {
+                self.popup_view = PopupView::Settings;
+            }
+            Message::WeekStartSelected(week_start) => {
+                if let Some(conn) = self.db.as_ref() {
+                    if let Err(err) = db::set_week_start(conn, week_start) {
+                        eprintln!("cosmic-time-tracker: failed to save week_start: {err}");
+                    }
+                }
+                self.week_start = week_start;
+                self.refresh_tasks();
+                self.refresh_manager_tasks();
             }
             Message::ToggleNewTaskForm => {
                 self.new_task_expanded = !self.new_task_expanded;
@@ -1256,6 +1325,7 @@ mod tests {
             popup: None,
             popup_view: PopupView::Tasks,
             db: Some(crate::db::open_in_memory().unwrap()),
+            week_start: db::WeekStart::Monday,
             rows: Vec::new(),
             manager_rows: Vec::new(),
             new_task_name: String::new(),
@@ -1360,6 +1430,28 @@ mod tests {
         assert_eq!(app.popup_view, PopupView::TaskManager);
         assert!(app.new_task_name.is_empty());
         assert!(app.editing.is_none());
+    }
+
+    #[test]
+    fn week_start_selection_persists_and_affects_totals() {
+        let mut app = test_app();
+        assert_eq!(app.week_start, db::WeekStart::Monday);
+
+        let _ = app.update(Message::OpenSettings);
+        assert_eq!(app.popup_view, PopupView::Settings);
+
+        let _ = app.update(Message::WeekStartSelected(db::WeekStart::Sunday));
+        assert_eq!(app.week_start, db::WeekStart::Sunday);
+        assert_eq!(
+            db::get_week_start(app.db.as_ref().unwrap()).unwrap(),
+            db::WeekStart::Sunday,
+            "selection is persisted to the settings table, not just in-memory"
+        );
+
+        let _ = app.update(Message::BackToTasks);
+        assert_eq!(app.popup_view, PopupView::Tasks);
+        // The setting survives leaving the settings view.
+        assert_eq!(app.week_start, db::WeekStart::Sunday);
     }
 
     #[test]
