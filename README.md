@@ -38,20 +38,40 @@ The applet is a `cosmic-panel` plugin, not a standalone app — to try it:
 1. `make build && make install` (installs into `~/.local`; override with `PREFIX=`)
 2. In COSMIC Settings → Panel → Configure panel applets, add "Cosmic Time Tracker".
 
-## Flatpak
+## Install
 
-The manifest is `io.github.titoco3000.CosmicTimeTracker.json` at the repo root (flatpak-builder only reads sources inside the manifest directory). Its crate list (`flatpak/cargo-sources.json`)
-is generated from `Cargo.lock` and must be regenerated whenever the lockfile
-changes:
+Download `cosmic-time-tracker.flatpak` from the
+[latest release](https://github.com/titoco3000/CosmicTimeTracker/releases/latest), then:
+
+```sh
+flatpak install --user cosmic-time-tracker.flatpak
+```
+
+The runtime is pulled from Flathub automatically. Then add "Cosmic Time
+Tracker" in COSMIC Settings → Panel → Configure panel applets.
+
+To update, download the newer `.flatpak` and run the same command.
+
+## Flatpak build
+
+The manifest is `io.github.titoco3000.CosmicTimeTracker.json` at the repo root
+(flatpak-builder only reads sources inside the manifest directory). Its crate
+list (`flatpak/cargo-sources.json`) is generated from `Cargo.lock` and must be
+regenerated whenever the lockfile changes.
 
 ```sh
 make cargo-sources   # needs uv and network access
-make flatpak         # needs org.flatpak.Builder from Flathub
+make flatpak         # build + install locally; needs org.flatpak.Builder
+make bundle          # build cosmic-time-tracker.flatpak for a release
 ```
 
-The manifest builds from the local checkout (`"type": "dir"`). For the Flathub
-submission, replace that source with a `git` source pointing at a release tag
-and its commit hash.
+### Releasing
+
+1. Bump `version` in `Cargo.toml` and add a `<release>` to the metainfo.
+2. `make cargo-sources` if `Cargo.lock` changed.
+3. Commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`.
+4. `make bundle`
+5. `gh release create vX.Y.Z cosmic-time-tracker.flatpak --title vX.Y.Z --notes "..."`
 
 ## Credits
 

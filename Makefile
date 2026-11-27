@@ -4,7 +4,7 @@ PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 TARGET_DIR ?= target
 
-.PHONY: build run install uninstall flatpak cargo-sources
+.PHONY: build run install uninstall flatpak bundle cargo-sources
 
 build:
 	cargo build --release
@@ -35,3 +35,7 @@ cargo-sources:
 # Local Flatpak build + install, as Flathub would build it.
 flatpak:
 	flatpak run --command=flathub-build org.flatpak.Builder --install $(APP_ID).json
+
+# Single-file installer for GitHub releases; the runtime comes from Flathub.
+bundle: flatpak
+	flatpak build-bundle repo $(BIN).flatpak $(APP_ID) --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
