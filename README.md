@@ -4,6 +4,14 @@ A COSMIC panel applet for tracking time spent on tasks. See `idea.md` for
 the original concept and `TASKS.md` for the design decisions and phased
 build plan.
 
+## Screenshots
+
+![Applet popup with a running task](resources/screenshots/main.png)
+
+![Session history with filters](resources/screenshots/history.png)
+
+![More options](resources/screenshots/more.png)
+
 ## Development setup
 
 Building against `libcosmic` needs a few system `-devel` packages (Wayland
