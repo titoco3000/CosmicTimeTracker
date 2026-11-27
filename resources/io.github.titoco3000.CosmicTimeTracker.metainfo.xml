@@ -45,22 +45,22 @@
     <keyword>applet</keyword>
   </keywords>
 
-  <url type="homepage">https://github.com/titoco3000/cosmic-time-tracker</url>
-  <url type="bugtracker">https://github.com/titoco3000/cosmic-time-tracker/issues</url>
-  <url type="vcs-browser">https://github.com/titoco3000/cosmic-time-tracker</url>
+  <url type="homepage">https://github.com/titoco3000/CosmicTimeTracker</url>
+  <url type="bugtracker">https://github.com/titoco3000/CosmicTimeTracker/issues</url>
+  <url type="vcs-browser">https://github.com/titoco3000/CosmicTimeTracker</url>
 
   <screenshots>
     <screenshot type="default">
       <caption>The applet popup with a running task</caption>
-      <image>https://raw.githubusercontent.com/titoco3000/cosmic-time-tracker/main/resources/screenshots/main.png</image>
+      <image>https://raw.githubusercontent.com/titoco3000/CosmicTimeTracker/main/resources/screenshots/main.png</image>
     </screenshot>
     <screenshot>
       <caption>Session history with filters</caption>
-      <image>https://raw.githubusercontent.com/titoco3000/cosmic-time-tracker/main/resources/screenshots/history.png</image>
+      <image>https://raw.githubusercontent.com/titoco3000/CosmicTimeTracker/main/resources/screenshots/history.png</image>
     </screenshot>
     <screenshot>
       <caption>More options</caption>
-      <image>https://raw.githubusercontent.com/titoco3000/cosmic-time-tracker/main/resources/screenshots/more.png</image>
+      <image>https://raw.githubusercontent.com/titoco3000/CosmicTimeTracker/main/resources/screenshots/more.png</image>
     </screenshot>
   </screenshots>
 
