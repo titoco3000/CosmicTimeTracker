@@ -133,9 +133,9 @@ pub fn period_bounds(period: Period, week_start: WeekStart, now: &Zoned) -> Opti
                 WeekStart::Sunday => Weekday::Sunday,
             };
             let back = days_since(today.weekday(), target);
-            let start = today.checked_sub(jiff::Span::new().days(back)).expect(
-                "subtracting at most 6 days from a valid calendar date cannot overflow",
-            );
+            let start = today
+                .checked_sub(jiff::Span::new().days(back))
+                .expect("subtracting at most 6 days from a valid calendar date cannot overflow");
             (start, jiff::Span::new().days(7))
         }
         Period::Month => {
@@ -237,7 +237,10 @@ mod tests {
 
         // Session runs from 23:00 yesterday to 01:00 today (2 hours total),
         // relative to "now" pinned at noon today.
-        let now = date(2026, 8, 5).at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+        let now = date(2026, 8, 5)
+            .at(12, 0, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap();
         let session_start = at(2026, 8, 4, 23, 0, &tz);
         let session_end = at(2026, 8, 5, 1, 0, &tz);
         add_manual_session(&mut conn, task_id, session_start, Some(session_end), None).unwrap();
@@ -249,7 +252,8 @@ mod tests {
         // Only the 1 hour on the 5th (00:00-01:00) should count toward
         // "today"'s total; `now` is pinned above so this doesn't depend on
         // the wall clock.
-        let total = total_for_task_at(&conn, task_id, Period::Day, WeekStart::Monday, &now).unwrap();
+        let total =
+            total_for_task_at(&conn, task_id, Period::Day, WeekStart::Monday, &now).unwrap();
         assert_eq!(total, 3600);
     }
 
@@ -257,7 +261,10 @@ mod tests {
     fn week_bounds_monday_vs_sunday() {
         let tz = jiff::tz::TimeZone::system();
         // 2026-08-05 is a Wednesday.
-        let now = date(2026, 8, 5).at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+        let now = date(2026, 8, 5)
+            .at(12, 0, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap();
 
         let (mon_start, mon_end) = period_bounds(Period::Week, WeekStart::Monday, &now).unwrap();
         assert_eq!(mon_start, at(2026, 8, 3, 0, 0, &tz)); // Monday
@@ -271,7 +278,10 @@ mod tests {
     #[test]
     fn month_and_year_bounds() {
         let tz = jiff::tz::TimeZone::system();
-        let now = date(2026, 8, 5).at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+        let now = date(2026, 8, 5)
+            .at(12, 0, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap();
 
         let (mstart, mend) = period_bounds(Period::Month, WeekStart::Monday, &now).unwrap();
         assert_eq!(mstart, at(2026, 8, 1, 0, 0, &tz));
@@ -285,8 +295,14 @@ mod tests {
     #[test]
     fn all_time_has_no_bounds_and_sums_everything() {
         let tz = jiff::tz::TimeZone::system();
-        let now = date(2026, 8, 5).at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap();
-        assert_eq!(period_bounds(Period::AllTime, WeekStart::Monday, &now), None);
+        let now = date(2026, 8, 5)
+            .at(12, 0, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap();
+        assert_eq!(
+            period_bounds(Period::AllTime, WeekStart::Monday, &now),
+            None
+        );
 
         let mut conn = open_in_memory().unwrap();
         let task_id = create_task(&conn, "Task", "all_time").unwrap();

@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.titoco3000.CosmicTimeTracker</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>Cosmic Time Tracker</name>
+  <summary>Track time spent on tasks from the COSMIC panel</summary>
+  <developer id="io.github.titoco3000">
+    <name>Tito Guidotti</name>
+  </developer>
+
+  <description>
+    <p>
+      A COSMIC panel applet for tracking how much time you spend on your tasks.
+      Start and stop a timer from the panel, switch between tasks, and review
+      your session history.
+    </p>
+    <ul>
+      <li>Start and stop task timers directly from the panel</li>
+      <li>See daily and weekly totals per task</li>
+      <li>Browse, filter, edit and delete past sessions</li>
+      <li>Add sessions you forgot to record</li>
+      <li>All data is stored locally in a SQLite database</li>
+    </ul>
+    <p>Icon: Vectors and icons by SVG Repo.</p>
+  </description>
+
+  <launchable type="desktop-id">io.github.titoco3000.CosmicTimeTracker.desktop</launchable>
+
+  <provides>
+    <id>com.system76.CosmicApplet</id>
+    <binary>cosmic-time-tracker</binary>
+  </provides>
+
+  <categories>
+    <category>Utility</category>
+    <category>COSMIC</category>
+  </categories>
+
+  <keywords>
+    <keyword>time</keyword>
+    <keyword>tracker</keyword>
+    <keyword>timer</keyword>
+    <keyword>applet</keyword>
+  </keywords>
+
+  <url type="homepage">https://github.com/titoco3000/cosmic-time-tracker</url>
+  <url type="bugtracker">https://github.com/titoco3000/cosmic-time-tracker/issues</url>
+  <url type="vcs-browser">https://github.com/titoco3000/cosmic-time-tracker</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The applet popup with a running task</caption>
+      <image>https://raw.githubusercontent.com/titoco3000/cosmic-time-tracker/main/resources/screenshots/main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Session history with filters</caption>
+      <image>https://raw.githubusercontent.com/titoco3000/cosmic-time-tracker/main/resources/screenshots/history.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>More options</caption>
+      <image>https://raw.githubusercontent.com/titoco3000/cosmic-time-tracker/main/resources/screenshots/more.png</image>
+    </screenshot>
+  </screenshots>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-11-26">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

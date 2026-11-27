@@ -27,10 +27,31 @@ cargo build --release
 
 The applet is a `cosmic-panel` plugin, not a standalone app — to try it:
 
-1. `install -Dm0755 target/release/cosmic-time-tracker ~/.local/bin/cosmic-time-tracker`
-2. `install -Dm0644 resources/app.desktop ~/.local/share/applications/io.github.titoco3000.CosmicTimeTracker.desktop`
-3. `install -Dm0644 resources/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.titoco3000.CosmicTimeTracker.svg`
-4. In COSMIC Settings → Panel → Configure panel applets, add "Cosmic Time Tracker".
+1. `make build && make install` (installs into `~/.local`; override with `PREFIX=`)
+2. In COSMIC Settings → Panel → Configure panel applets, add "Cosmic Time Tracker".
+
+## Flatpak
+
+The manifest is `io.github.titoco3000.CosmicTimeTracker.json` at the repo root (flatpak-builder only reads sources inside the manifest directory). Its crate list (`flatpak/cargo-sources.json`)
+is generated from `Cargo.lock` and must be regenerated whenever the lockfile
+changes:
+
+```sh
+make cargo-sources   # needs uv and network access
+make flatpak         # needs org.flatpak.Builder from Flathub
+```
+
+The manifest builds from the local checkout (`"type": "dir"`). For the Flathub
+submission, replace that source with a `git` source pointing at a release tag
+and its commit hash.
+
+## Credits
+
+App icon: Vectors and icons by <a href="https://www.svgrepo.com" target="_blank">SVG Repo</a>
+
+## License
+
+MIT, see `LICENSE`.
 
 For quick iteration without touching your live panel, you can also just run
 `cargo run` directly — it opens as a standalone layer-shell surface, which

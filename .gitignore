@@ -7,3 +7,8 @@
 *.db
 *.db-wal
 *.db-shm
+
+# flatpak build output
+/.flatpak-builder
+/builddir
+/repo
